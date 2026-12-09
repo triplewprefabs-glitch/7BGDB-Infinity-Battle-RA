@@ -45,6 +45,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private val status = AtomicReference("ENERGY OPS · ARCORE 0.2\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
+    @Volatile private var surfaceWidth = 0
+    @Volatile private var surfaceHeight = 0
     private var positionHandle = -1
     private var texCoordHandle = -1
     private var textureHandle = -1
@@ -170,22 +172,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
         GLES20.glViewport(0, 0, width, height)
         try {
-            val rotation = if (android.os.Build.VERSION.SDK_INT >= 30) {
-                display?.rotation ?: Surface.ROTATION_0
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.rotation
-            }
-            arSession?.setDisplayGeometry(rotation, width, height)
+            arSession?.setDisplayGeometry(currentDisplayRotation(), width, height)
         } catch (_: Exception) {}
+    }
+
+    private fun currentDisplayRotation(): Int {
+        return if (android.os.Build.VERSION.SDK_INT >= 30) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
     }
 
     override fun onDrawFrame(gl: GL10?) {
         val session = arSession ?: return
         try {
             session.setCameraTextureName(cameraTextureId)
+            if (surfaceWidth > 0 && surfaceHeight > 0) {
+                session.setDisplayGeometry(currentDisplayRotation(), surfaceWidth, surfaceHeight)
+            }
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
