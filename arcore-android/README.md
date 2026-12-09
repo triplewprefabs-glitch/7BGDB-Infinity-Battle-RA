@@ -1,40 +1,54 @@
-# ENERGY OPS · ARCore Android (protótipo isolado)
+# ENERGY OPS · ARCore Android nativo
 
-Este módulo é separado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões v39–v46.
+Projeto Android isolado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões HTML v39–v62.
 
-## Objetivo da versão 0.1
+## Versão 0.2.0 — diagnóstico nativo de tracking
 
-Validar se o ARCore mantém a pose local da câmera (posição e orientação) enquanto o aparelho gira e deixa de apontar para o marcador original.
+A Activity inicial agora é `ArCoreDiagnosticActivity`. A implementação anterior `MainActivity.kt` foi preservada como referência da versão 0.1.
 
-A versão atual:
-- inicia uma sessão ARCore;
-- lê o estado de tracking e a pose da câmera a cada frame;
-- mostra posição e quaternion no referencial local do ARCore;
-- não grava nem envia imagens da câmera;
+A versão 0.2:
+- mostra a imagem da câmera com renderização OpenGL ES;
+- inicia uma sessão ARCore nativa;
+- lê a pose da câmera diretamente de `Frame.camera.pose`;
+- informa TRACKING, PAUSED e o motivo de falha do tracking;
+- exibe posição, quaternion, FPS, delta de posição/rotação e deslocamento acumulado;
+- processa as imagens localmente no aparelho; não grava nem transmite vídeo;
 - ainda não faz calibração por imagem, comunicação entre celulares, avatares ou combate.
 
-## Abrir no Android Studio
+## Abrir e compilar
 
-Abra a pasta `arcore-android` como projeto Gradle. Use JDK 17 e instale Android SDK Platform 35. O projeto usa ARCore SDK `1.45.0`.
+1. Baixe ou clone este repositório.
+2. Abra a pasta `arcore-android` no Android Studio.
+3. Use JDK 17 e instale Android SDK Platform 35.
+4. Aguarde a sincronização Gradle.
+5. Conecte um Android compatível com ARCore, habilite depuração USB e execute o app.
 
-No Android, o teste requer:
-- aparelho compatível com ARCore;
-- Google Play Services for AR instalado/atualizado;
-- permissão de câmera concedida;
-- boa iluminação e detalhes visuais no ambiente.
+Dependências: ARCore SDK `1.45.0`, Android Gradle Plugin `8.7.3`, Kotlin `2.0.21`.
 
-## Teste 360°
+No aparelho:
+- instale/atualize Google Play Services for AR;
+- conceda permissão de câmera;
+- teste em ambiente bem iluminado, com paredes e objetos texturizados.
 
-1. Instale e abra o app nos dois aparelhos, inicialmente testando um de cada vez.
-2. Aguarde o estado `TRACKING · pose atualizada`.
-3. Mantenha o aparelho em movimento lento e contínuo.
-4. Gire 180° e depois 360°, deixando o marcador fora do campo de visão.
-5. Observe se a posição e o quaternion continuam mudando e se o estado permanece TRACKING.
-6. Repita em uma área com paredes/texturas visíveis e depois em uma área lisa ou pouco iluminada.
-7. Copie ou fotografe o diagnóstico e compare os resultados.
+## Teste obrigatório antes do multiplayer
 
-## Próxima fase — ainda não implementada
+Faça primeiro em um aparelho:
+1. Abra o app e aguarde `TRACKING · pose atualizada`.
+2. Mova o celular lentamente para os lados e para frente/trás.
+3. Gire 90°, 180° e 360°, sem apontar novamente para qualquer marcador.
+4. Observe se a imagem da câmera continua visível e se o estado permanece TRACKING.
+5. Veja se posição e quaternion continuam mudando suavemente, sem saltos grandes.
+6. Repita em ambiente com poucos detalhes e pouca luz.
+7. Copie o diagnóstico completo ou envie uma captura de tela.
 
-Depois de validar o tracking local, adicionar uma imagem de referência ARCore (Augmented Images) para calibrar o referencial do jogo. Cada celular manterá o tracking visual-inercial local quando a imagem sair de vista; ao reencontrá-la, poderá corrigir a deriva.
+Depois repita o mesmo teste no segundo aparelho. Envie os diagnósticos dos dois separadamente.
 
-Importante: os referenciais locais de dois aparelhos não são automaticamente iguais. Para multiplayer, será necessário calcular e compartilhar a transformação entre o mundo local de cada aparelho e um referencial comum, além de validar qualidade/idade das poses antes de autorizar tiros ou dano.
+## Próximas fases
+
+**0.3 — calibração espacial:** adicionar uma imagem de referência ARCore (Augmented Images), criar uma âncora local quando a imagem for reconhecida e preservar o tracking visual-inercial ao perder a imagem.
+
+**0.4 — alinhamento multiplayer:** definir e validar a transformação entre o mundo ARCore de cada celular e um referencial comum. A pose de um aparelho nunca deve ser comparada diretamente com coordenadas locais do outro.
+
+**0.5 — avatares e combate:** compartilhar poses e estado de tracking; renderizar avatares em 360°; bloquear tiros/dano quando a pose estiver antiga ou sem tracking confiável.
+
+Importante: ARCore mantém o tracking local, mas dois aparelhos não compartilham automaticamente o mesmo sistema de coordenadas. Para sincronização robusta será necessário estabelecer um referencial comum e corrigir deriva. A perda de visão da imagem de calibração, por si só, não deve encerrar o tracking local.
