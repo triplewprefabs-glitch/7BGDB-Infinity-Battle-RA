@@ -17,7 +17,6 @@ import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
-import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.UnavailableException
 import java.nio.ByteBuffer
@@ -65,6 +64,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
     ))
     private val quadTexCoords = floatBuffer(FloatArray(8))
+    private val transformedTexCoords = FloatArray(8)
     private val ndcCoords = floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
     )
@@ -273,8 +273,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
             ndcCoords,
             Coordinates2d.TEXTURE_NORMALIZED,
-            quadTexCoords.array()
+            transformedTexCoords
         )
+        quadTexCoords.position(0)
+        quadTexCoords.put(transformedTexCoords)
         quadTexCoords.position(0)
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
