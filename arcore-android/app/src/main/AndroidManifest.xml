@@ -9,7 +9,7 @@
         android:usesCleartextTraffic="false">
         <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity
-            android:name=".MainActivity"
+            android:name=".ArCoreDiagnosticActivity"
             android:configChanges="orientation|screenSize|screenLayout"
             android:exported="true">
             <intent-filter>
