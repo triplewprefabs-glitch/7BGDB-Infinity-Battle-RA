@@ -173,7 +173,8 @@ document.querySelector('#start').onclick=async()=>{
     previousRawPosition={...rawViewerPosition};previousRawQuaternion={...rawViewerQuaternion};lastRawViewerAt=nowRaw;
    }
    rawPredictedDisplayTime=frame.predictedDisplayTime??null;
-   const integrityBad=!rawViewerPresent||rawViewerEmulated||rawFrameGap>250||(rawDeltaPosition>.30&&rawFrameGap<150)||(rawDeltaAngle>35&&rawFrameGap<150);\n   if(integrityBad){poseIntegrityFrames=0;poseIntegrityState=rawFrameGap>250?'PAUSA DE FRAMES · REVALIDANDO':rawDeltaPosition>.30?'SALTO DE POSIÇÃO · REVALIDANDO':rawDeltaAngle>35?'SALTO DE ROTAÇÃO · REVALIDANDO':'POSE INVÁLIDA';}else{poseIntegrityFrames++;poseIntegrityState=poseIntegrityFrames>=5?'POSE CONTÍNUA · OK':'REVALIDANDO '+poseIntegrityFrames+'/5';}
+   const integrityBad=!rawViewerPresent||rawViewerEmulated||rawFrameGap>250||(rawDeltaPosition>.30&&rawFrameGap<150)||(rawDeltaAngle>35&&rawFrameGap<150);
+   if(integrityBad){poseIntegrityFrames=0;poseIntegrityState=rawFrameGap>250?'PAUSA DE FRAMES · REVALIDANDO':rawDeltaPosition>.30?'SALTO DE POSIÇÃO · REVALIDANDO':rawDeltaAngle>35?'SALTO DE ROTAÇÃO · REVALIDANDO':'POSE INVÁLIDA';}else{poseIntegrityFrames++;poseIntegrityState=poseIntegrityFrames>=5?'POSE CONTÍNUA · OK':'REVALIDANDO '+poseIntegrityFrames+'/5';}
    let status='Marcador: não detectado';myPose=null;
    if(tracked){
     const r=tracked,mp=frame.getPose(r.imageSpace,refSpace);
