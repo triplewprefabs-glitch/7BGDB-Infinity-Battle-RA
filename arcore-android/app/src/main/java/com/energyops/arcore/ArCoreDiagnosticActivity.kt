@@ -185,7 +185,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (arSession == null) {
                 val session = Session(this)
                 val config = Config(session)
-                config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                config.updateMode = Config.UpdateMode.BLOCKING
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
                 config.focusMode = Config.FocusMode.AUTO
@@ -338,16 +338,22 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
+            val cameraFrameTimestamp = frame.timestamp
+
+            // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
+            // when no new camera image is available. Count and diagnose each
+            // camera timestamp only once, not every GLSurfaceView render callback.
+            if (cameraFrameTimestamp <= 0L || cameraFrameTimestamp == lastFrameNanos) return
+
+            val previousFrameTimestamp = lastFrameNanos
+            lastFrameNanos = cameraFrameTimestamp
             frameCount++
-
-            val nowNanos = System.nanoTime()
-            if (lastFrameNanos > 0L) {
-                val interval = (nowNanos - lastFrameNanos) / 1_000_000.0
-                if (interval > 0.0) fps = 1000.0 / interval
+            if (previousFrameTimestamp > 0L && cameraFrameTimestamp > previousFrameTimestamp) {
+                val intervalMs = (cameraFrameTimestamp - previousFrameTimestamp) / 1_000_000.0
+                if (intervalMs > 0.0) fps = 1000.0 / intervalMs
             }
-            lastFrameNanos = nowNanos
 
-            val message = buildDiagnostics(camera, frame.timestamp)
+            val message = buildDiagnostics(camera, cameraFrameTimestamp)
             val now = System.currentTimeMillis()
             if (now - lastUiUpdate >= 250L) {
                 lastUiUpdate = now
