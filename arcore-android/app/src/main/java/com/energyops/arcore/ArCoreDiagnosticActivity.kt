@@ -39,7 +39,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.5
+ * ENERGY OPS ARCore 0.10.6
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -50,7 +50,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.5\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.6\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -204,7 +204,6 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 config.updateMode = Config.UpdateMode.BLOCKING
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
-                config.focusMode = Config.FocusMode.FIXED
                 session.configure(config)
                 val selected = session.cameraConfig
                 val image = selected.imageSize
@@ -215,9 +214,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco PADRÃO ARCORE (%s)\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
-                    fpsRange.lower, fpsRange.upper, supportedConfigs.size, optionsSummary
+                    fpsRange.lower, fpsRange.upper, config.focusMode.name, supportedConfigs.size, optionsSummary
                 )
                 arSession = session
             }
@@ -579,7 +578,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.5\\n" +
+            "ENERGY OPS · ARCORE 0.10.6\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "POSE BRUTA ARCORE (m)\\nX: %s   Y: %s   Z: %s\\n" +
