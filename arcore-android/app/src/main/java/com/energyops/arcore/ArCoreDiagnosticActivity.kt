@@ -36,7 +36,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.7
+ * ENERGY OPS ARCore 0.8
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -47,7 +47,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.7\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.8\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -83,6 +83,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var currentLostStreak = 0L
     private var maxLostStreak = 0L
     private var lastFailureReason = "NONE"
+    private var previousTrackingState = "INICIAL"
+    private var activeFailureReason = "NONE"
+    private var trackingTransitionCount = 0L
+    private var lastTrackingTransition = "INICIAL"
+    private var cameraConfigSummary = "CÂMERA: aguardando configuração"
+    private val failureFrameCounts = linkedMapOf(
+        "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+    )
+    private val failureEpisodeCounts = linkedMapOf(
+        "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+    )
     private val movementThresholdMeters = 0.02
     private val maximumPlausibleSpeedMetersPerSecond = 2.5
     private val minimumJumpAllowanceMeters = 0.08
@@ -174,7 +187,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
+                config.focusMode = Config.FocusMode.AUTO
                 session.configure(config)
+                val selected = session.cameraConfig
+                val image = selected.imageSize
+                val texture = selected.textureSize
+                val fpsRange = selected.fpsRange
+                cameraConfigSummary = String.format(
+                    Locale.US,
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco AUTO",
+                    image.width, image.height, texture.width, texture.height,
+                    fpsRange.lower, fpsRange.upper
+                )
                 arSession = session
             }
             arSession?.resume()
@@ -337,6 +361,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private fun buildDiagnostics(camera: Camera, frameTimestampNanos: Long): String {
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
+        val trackingName = tracking.toString()
+        if (trackingName != previousTrackingState) {
+            trackingTransitionCount++
+            lastTrackingTransition = "$previousTrackingState->$trackingName"
+            previousTrackingState = trackingName
+        }
         val pose = camera.pose
         val t = pose.translation
         val q = pose.rotationQuaternion
@@ -350,6 +380,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
             currentLostStreak = 0L
             lastTrackingAt = now
+            activeFailureReason = "NONE"
 
             if (!isValidPose(pose)) {
                 invalidPoseCount++
@@ -454,6 +485,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             currentLostStreak++
             if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
             lastFailureReason = camera.trackingFailureReason.toString()
+            val reasonKey = if (failureFrameCounts.containsKey(lastFailureReason)) lastFailureReason else "OUTRA"
+            failureFrameCounts[reasonKey] = (failureFrameCounts[reasonKey] ?: 0L) + 1L
+            if (trackingName == "PAUSED" && (activeFailureReason != reasonKey || lastTrackingTransition.endsWith("->PAUSED"))) {
+                failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
+            }
+            activeFailureReason = reasonKey
             if (lostStartedAtNanos == 0L) lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             if (previousPose != null) {
                 trackingInterruptionCount++
@@ -480,6 +517,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             else -> tracking.toString()
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
+        val failureSummary = failureEpisodeCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val dominantFailure = failureEpisodeCounts.entries
+            .filter { it.key != "NONE" && it.key != "OUTRA" }
+            .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key ?: "SEM DADOS"
+        val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
         val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
@@ -512,6 +554,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
                 "ÚLTIMA/MÁXIMA DURAÇÃO SEM TRACKING: %d/%d ms · CAUSA: %s\\n" +
                 "IDADE DO ÚLTIMO TRACKING: %d ms\\n" +
+                "TRANSIÇÕES: %d · ÚLTIMA: %s\\n" +
+                "FALHAS/EPISÓDIOS: %s\\n" +
+                "FALHAS/FRAMES: %s\\n" +
+                "CAUSA MAIS FREQUENTE: %s\\n" +
+                "%s\\n" +
                 "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
@@ -528,6 +575,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingSegmentCount, trackingInterruptionCount,
             trackingFrames, lostTrackingFrames,
             currentLostStreak, maxLostStreak, lastLostDurationMs, maxLostDurationMs, lastFailureReason, trackingAge,
+            trackingTransitionCount, lastTrackingTransition,
+            failureSummary, failureFrameSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount
         )
