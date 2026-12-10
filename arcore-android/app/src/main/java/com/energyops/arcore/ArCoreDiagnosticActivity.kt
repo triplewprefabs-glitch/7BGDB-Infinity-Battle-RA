@@ -36,7 +36,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.8
+ * ENERGY OPS ARCore 0.10
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -90,7 +90,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraConfigSummary = "CÂMERA: aguardando configuração"
     private val failureFrameCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
-        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L,
+        "NONE" to 0L, "OUTRA" to 0L
     )
     private val failureEpisodeCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
@@ -452,8 +453,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                                 delta, recoveryCandidateFrames, recoveryStableFramesRequired
                             )
                         }
-                    } else if (sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first == "IMÓVEL") {
-                        // Keep the pose baseline current, but do not count visual-inertial drift as player movement.
+                    } else if (sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first == "IMÓVEL" &&
+                        delta < 0.008 && lastDeltaDegrees < 0.35) {
+                        // Suppress only sub-centimeter, near-zero-rotation drift. IMU quietness alone
+                        // must never erase real translation: constant-speed walking can have low acceleration.
                         stationarySuppressedFrames++
                         stationarySuppressedMeters += delta
                         previousPose = pose
@@ -538,7 +541,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.9\\n" +
+            "ENERGY OPS · ARCORE 0.10\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "POSE BRUTA ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
