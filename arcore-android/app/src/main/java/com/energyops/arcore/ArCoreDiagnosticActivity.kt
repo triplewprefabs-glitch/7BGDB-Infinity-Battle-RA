@@ -36,7 +36,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.6
+ * ENERGY OPS ARCore 0.7
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -47,7 +47,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.6\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.7\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -63,6 +63,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lostTrackingFrames = 0L
     private var filteredPathMeters = 0.0
     private var previousPose: Pose? = null
+    private var lastTrustedPose: Pose? = null
+    private var trackingSegmentCount = 0L
+    private var trackingInterruptionCount = 0L
+    private var maxLostDurationMs = 0L
     private var recoveryCandidatePose: Pose? = null
     private var recoveryCandidateFrames = 0
     private var relocalizationCount = 0L
@@ -341,6 +345,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingFrames++
             if (lostStartedAtNanos > 0L) {
                 lastLostDurationMs = ((android.os.SystemClock.elapsedRealtimeNanos() - lostStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+                if (lastLostDurationMs > maxLostDurationMs) maxLostDurationMs = lastLostDurationMs
                 lostStartedAtNanos = 0L
             }
             currentLostStreak = 0L
@@ -357,6 +362,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 val old = previousPose
                 if (old == null) {
                     previousPose = pose
+                    lastTrustedPose = pose
+                    trackingSegmentCount++
                     lastTrackingFrameNanos = frameTimestampNanos
                     lastDeltaMeters = 0.0
                     lastDeltaDegrees = 0.0
@@ -394,6 +401,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         if (recoveryCandidateFrames >= recoveryStableFramesRequired) {
                             // A stable new pose is treated as a relocalization, never as player movement.
                             previousPose = pose
+                            lastTrustedPose = pose
+                            trackingSegmentCount++
                             lastTrackingFrameNanos = frameTimestampNanos
                             trustedNetX = 0.0
                             trustedNetY = 0.0
@@ -416,6 +425,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         stationarySuppressedFrames++
                         stationarySuppressedMeters += delta
                         previousPose = pose
+                        lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
                         recoveryCandidatePose = null
                         recoveryCandidateFrames = 0
@@ -431,6 +441,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         trustedNetZ += dz
                         if (delta >= movementThresholdMeters) filteredPathMeters += delta
                         previousPose = pose
+                        lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
                         recoveryCandidatePose = null
                         recoveryCandidateFrames = 0
@@ -444,6 +455,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
             lastFailureReason = camera.trackingFailureReason.toString()
             if (lostStartedAtNanos == 0L) lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            if (previousPose != null) {
+                trackingInterruptionCount++
+                // Never combine movement measured before and after an ARCore tracking interruption.
+                trustedNetX = 0.0
+                trustedNetY = 0.0
+                trustedNetZ = 0.0
+                filteredPathMeters = 0.0
+                lastPoseEvent = "TRACKING INTERROMPIDO · MÉTRICAS DO SEGMENTO ZERADAS"
+            }
             previousPose = null
             recoveryCandidatePose = null
             recoveryCandidateFrames = 0
@@ -468,13 +488,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (newest > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - newest) / 1_000_000L).coerceAtLeast(0L) else -1L
         }
         val netDisplacement = kotlin.math.sqrt(trustedNetX * trustedNetX + trustedNetY * trustedNetY + trustedNetZ * trustedNetZ)
+        val trustedT = lastTrustedPose?.translation
+        val trustedX = trustedT?.get(0)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
+        val trustedY = trustedT?.get(1)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
+        val trustedZ = trustedT?.get(2)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.6\\n" +
+            "ENERGY OPS · ARCORE 0.7\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
-                "POSE LOCAL ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
+                "POSE BRUTA ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
+                "ÚLTIMA POSE ACEITA (m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\\n" +
                 "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\\n" +
                 "DESLOCAMENTO LÍQUIDO DO SEGMENTO: %.3f m\\n" +
@@ -482,9 +507,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "SALTOS REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
                 "POSES INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
                 "RECUPERAÇÃO: %d/%d frames · EVENTO: %s\\n" +
+                "SEGMENTOS: %d · INTERRUPÇÕES: %d\\n" +
                 "FRAMES TRACKING/SEM TRACKING: %d/%d\\n" +
                 "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
-                "ÚLTIMA DURAÇÃO SEM TRACKING: %d ms · CAUSA: %s\\n" +
+                "ÚLTIMA/MÁXIMA DURAÇÃO SEM TRACKING: %d/%d ms · CAUSA: %s\\n" +
                 "IDADE DO ÚLTIMO TRACKING: %d ms\\n" +
                 "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n\\n" +
@@ -492,14 +518,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "Imagens processadas localmente; nada é transmitido.",
             trackingText, frameCount, fps,
             t[0], t[1], t[2],
+            trustedX, trustedY, trustedZ,
             q[0], q[1], q[2], q[3],
             lastDeltaMeters, lastDeltaDegrees,
             netDisplacement, filteredPathMeters,
             rejectedJumpCount, relocalizationCount,
             invalidPoseCount, maxObservedDeltaMeters,
             recoveryCandidateFrames, recoveryStableFramesRequired, lastPoseEvent,
+            trackingSegmentCount, trackingInterruptionCount,
             trackingFrames, lostTrackingFrames,
-            currentLostStreak, maxLostStreak, lastLostDurationMs, lastFailureReason, trackingAge,
+            currentLostStreak, maxLostStreak, lastLostDurationMs, maxLostDurationMs, lastFailureReason, trackingAge,
             sensor.first, accelText, gyroText, sensorAgeMs,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount
         )
@@ -508,7 +536,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private fun isValidPose(pose: Pose): Boolean {
         val t = pose.translation
         val q = pose.rotationQuaternion
-        if (t.any { !it.isFinite() || abs(it) > 1000f }) return false
+        if (t.any { !it.isFinite() || abs(it) > 100f }) return false
         if (q.any { !it.isFinite() }) return false
         val norm = kotlin.math.sqrt(q.sumOf { (it * it).toDouble() })
         return norm.isFinite() && norm in 0.8..1.2
