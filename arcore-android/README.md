@@ -84,3 +84,19 @@ A câmera e as imagens são processadas localmente pelo ARCore. Nenhum vídeo ou
 ## Próxima fase
 
 Somente depois de obter tracking estável durante movimento será retomado o trabalho de referência espacial compartilhada entre aparelhos. Coordenadas locais de dois celulares não são comparáveis diretamente.
+
+
+## Versão 0.10.0 — preservação de movimento lento
+
+A versão 0.10 mantém a 0.9 como referência e altera somente a filtragem de pose:
+
+- a classificação IMU "IMÓVEL" deixa de descartar todo deslocamento visual;
+- somente deslocamentos abaixo de 8 mm por frame, com rotação abaixo de 0,35°, são contabilizados como deriva suprimida;
+- deslocamentos maiores continuam sendo aceitos mesmo quando a aceleração está baixa, evitando apagar caminhada em velocidade constante;
+- adiciona `CAMERA_UNAVAILABLE` como causa de falha separada nos contadores.
+
+**Limite importante:** quando o ARCore fica em PAUSED, a pose não é confiável. A versão 0.10 continua sem inventar o caminho percorrido durante a perda; ao recuperar o tracking, cria uma nova baseline e não transforma a relocalização em movimento do jogador.
+
+## Teste da versão 0.10
+
+Repita o ciclo da 0.9 e acrescente: caminhe lentamente em linha reta segurando o aparelho o mais estável possível, pare por 30 segundos e compare "DESLOCAMENTO LÍQUIDO", "CAMINHO ACEITO" e "DERIVA SUPRIMIDA". A caminhada não deve desaparecer apenas porque os sensores classificaram o aparelho como imóvel.
