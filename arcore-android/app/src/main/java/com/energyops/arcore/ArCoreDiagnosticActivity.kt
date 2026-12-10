@@ -17,6 +17,8 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Pose
@@ -26,6 +28,7 @@ import com.google.ar.core.exceptions.UnavailableException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
@@ -188,17 +191,24 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 config.updateMode = Config.UpdateMode.BLOCKING
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
-                config.focusMode = Config.FocusMode.AUTO
+                config.focusMode = Config.FocusMode.FIXED
                 session.configure(config)
                 val selected = session.cameraConfig
                 val image = selected.imageSize
                 val texture = selected.textureSize
                 val fpsRange = selected.fpsRange
+                val cameraFilter = CameraConfigFilter(session).apply {
+                    targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
+                }
+                val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
+                val optionsSummary = supportedConfigs.take(6).joinToString(",") { option ->
+                    "${option.imageSize.width}x${option.imageSize.height}/${option.textureSize.width}x${option.textureSize.height}"
+                }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco AUTO",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nOPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
-                    fpsRange.lower, fpsRange.upper
+                    fpsRange.lower, fpsRange.upper, supportedConfigs.size, optionsSummary
                 )
                 arSession = session
             }
