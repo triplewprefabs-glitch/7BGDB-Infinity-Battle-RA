@@ -362,7 +362,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
         val trackingName = tracking.toString()
-        if (trackingName != previousTrackingState) {
+        val trackingStateChanged = trackingName != previousTrackingState
+        if (trackingStateChanged) {
             trackingTransitionCount++
             lastTrackingTransition = "$previousTrackingState->$trackingName"
             previousTrackingState = trackingName
@@ -487,7 +488,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason = camera.trackingFailureReason.toString()
             val reasonKey = if (failureFrameCounts.containsKey(lastFailureReason)) lastFailureReason else "OUTRA"
             failureFrameCounts[reasonKey] = (failureFrameCounts[reasonKey] ?: 0L) + 1L
-            if (trackingName == "PAUSED" && (activeFailureReason != reasonKey || lastTrackingTransition.endsWith("->PAUSED"))) {
+            if (trackingName == "PAUSED" && (activeFailureReason != reasonKey || trackingStateChanged)) {
                 failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
             }
             activeFailureReason = reasonKey
