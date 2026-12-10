@@ -100,3 +100,10 @@ A versão 0.10 mantém a 0.9 como referência e altera somente a filtragem de po
 ## Teste da versão 0.10
 
 Repita o ciclo da 0.9 e acrescente: caminhe lentamente em linha reta segurando o aparelho o mais estável possível, pare por 30 segundos e compare "DESLOCAMENTO LÍQUIDO", "CAMINHO ACEITO" e "DERIVA SUPRIMIDA". A caminhada não deve desaparecer apenas porque os sensores classificaram o aparelho como imóvel.
+
+
+## Correção de diagnóstico 0.10 — pose bruta indisponível
+
+A pose bruta e o quaternion só são exibidos como números quando o estado é `TRACKING` e a pose passa pela validação. Em `PAUSED` ou `STOPPED`, a tela mostra `N/D` para evitar que valores sem significado espacial sejam confundidos com movimento real. A última pose aceita continua visível separadamente como referência histórica; ela não deve ser interpretada como posição atual durante uma interrupção.
+
+Os testes recentes mostraram que a maior parte do tempo foi passada sem tracking: em repouso, 379 de 2.241 frames; na caminhada, 1.186 de 4.207; no giro, 3.487 de 7.937. As causas predominantes foram `INSUFFICIENT_FEATURES` e `INSUFFICIENT_LIGHT`. A versão não tenta reconstruir deslocamento enquanto o ARCore está PAUSED, pois isso exigiria inventar uma trajetória sem observações confiáveis.
