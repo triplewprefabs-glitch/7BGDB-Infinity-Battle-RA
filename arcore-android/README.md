@@ -2,6 +2,19 @@
 
 Projeto Android isolado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões HTML v39–v62.
 
+## Versão 0.5.0 — recuperação segura de pose
+
+A versão 0.5 corrige a falha identificada nos testes 0.4: uma pose rejeitada não pode substituir a última pose confiável.
+
+- preserva a última pose aceita enquanto rejeita saltos;
+- valida componentes da posição e normalização do quaternion antes de usar a pose;
+- exige 5 frames consecutivos estáveis para aceitar uma nova localização após salto;
+- registra a relocalização como novo segmento e zera as métricas de deslocamento/caminho desse segmento, sem somar o salto como movimento;
+- informa saltos rejeitados, relocalizações, poses inválidas e duração da última perda de tracking;
+- mantém métricas de deslocamento e caminho como diagnóstico local, não como medida física certificada.
+
+A recuperação controlada evita contaminar a referência com um único frame aberrante. Se o aparelho estiver realmente se movendo durante o salto, a recuperação só será aceita quando a nova pose ficar estável por 5 frames.
+
 ## Versão 0.4.0 — rejeição de saltos de pose
 
 A Activity inicial agora é `ArCoreDiagnosticActivity`. A implementação anterior `MainActivity.kt` foi preservada como referência da versão 0.1.
@@ -48,12 +61,12 @@ Faça primeiro em um aparelho:
 
 Depois repita o mesmo teste no segundo aparelho. Envie os diagnósticos dos dois separadamente.
 
-## Como interpretar o diagnóstico 0.4
+## Como interpretar o diagnóstico 0.5
 
-- **Deslocamento líquido validado:** soma vetorial dos deltas entre frames que passaram pelo limite de plausibilidade. Parado e durante giro no próprio eixo, deve permanecer baixo.
-- **Caminho aceito:** soma dos deltas aceitos de pelo menos 2 cm. Não é distância física certificada.
+- **Deslocamento líquido do segmento:** soma vetorial dos deltas aceitos desde a última baseline/relocalização. Não inclui saltos entre referenciais.
+- **Caminho aceito do segmento:** soma dos deltas aceitos de pelo menos 2 cm desde a última baseline/relocalização. Não é distância física certificada.
 - **Saltos rejeitados:** quantidade de deltas acima do limite calculado a partir do intervalo entre frames.
-- **Maior delta observado:** maior mudança bruta de posição entre dois frames TRACKING, mesmo que tenha sido rejeitada.
+- **Maior delta bruto:** maior mudança bruta observada entre poses; valores absurdos devem ser tratados como anomalias, não como movimento.\n- **Relocalizações:** quantidade de novas referências aceitas após 5 frames estáveis.\n- **Poses inválidas:** leituras com posição/quaternion fora dos limites de validade.\n- **Duração sem tracking:** duração da última interrupção até o tracking retornar.
 - **Último evento de pose:** informa se o último delta foi aceito, rejeitado ou se a comparação está sendo reiniciada.
 - **Perda atual/máxima:** quantidade de frames consecutivos sem TRACKING e maior sequência observada.
 - **Última causa PAUSED:** motivo informado pelo ARCore na última perda.
