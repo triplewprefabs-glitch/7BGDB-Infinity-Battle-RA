@@ -3,6 +3,10 @@ package com.energyops.arcore
 import android.app.Activity
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
@@ -32,18 +36,18 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.5
+ * ENERGY OPS ARCore 0.6
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
-class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
+class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var statusView: TextView
 
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.5\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.6\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -85,6 +89,25 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
 
+    private lateinit var sensorManager: SensorManager
+    private var accelerometer: Sensor? = null
+    private var gyroscope: Sensor? = null
+    private val sensorLock = Any()
+    private var accelDeviation = Double.NaN
+    private var gyroMagnitude = Double.NaN
+    private var lastAccelNanos = 0L
+    private var lastGyroNanos = 0L
+    private var stationarySinceNanos = 0L
+    private var sensorState = "INCONCLUSIVO"
+    private var stationarySuppressedFrames = 0L
+    private var stationarySuppressedMeters = 0.0
+    private var extremeDeltaCount = 0L
+    private val stationaryAccelThreshold = 0.18
+    private val stationaryGyroThreshold = 0.045
+    private val movingAccelThreshold = 0.45
+    private val movingGyroThreshold = 0.09
+    private val stationaryHoldNanos = 1_500_000_000L
+
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
     ))
@@ -96,6 +119,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         glView = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
@@ -149,6 +175,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             }
             arSession?.resume()
             glView.onResume()
+            accelerometer?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
             setStatus("ARCORE ATIVO · mova o aparelho lentamente para iniciar o mapeamento.")
         } catch (e: UnavailableException) {
             setStatus("ARCORE INDISPONÍVEL: ${e.message ?: e.javaClass.simpleName}\nVerifique compatibilidade e Google Play Services for AR.")
@@ -173,9 +201,68 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     override fun onPause() {
+        sensorManager.unregisterListener(this)
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val values = event.values
+        synchronized(sensorLock) {
+            when (event.sensor.type) {
+                Sensor.TYPE_ACCELEROMETER -> {
+                    val magnitude = kotlin.math.sqrt(
+                        values[0] * values[0] + values[1] * values[1] + values[2] * values[2]
+                    ).toDouble()
+                    accelDeviation = abs(magnitude - 9.80665)
+                    lastAccelNanos = event.timestamp
+                }
+                Sensor.TYPE_GYROSCOPE -> {
+                    gyroMagnitude = kotlin.math.sqrt(
+                        values[0] * values[0] + values[1] * values[1] + values[2] * values[2]
+                    ).toDouble()
+                    lastGyroNanos = event.timestamp
+                }
+            }
+            updateSensorStateLocked(event.timestamp)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    private fun updateSensorStateLocked(nowNanos: Long) {
+        val accelFresh = lastAccelNanos > 0L && nowNanos - lastAccelNanos <= 500_000_000L
+        val gyroFresh = lastGyroNanos > 0L && nowNanos - lastGyroNanos <= 500_000_000L
+        if (!accelFresh || !gyroFresh || !accelDeviation.isFinite() || !gyroMagnitude.isFinite()) {
+            sensorState = "INCONCLUSIVO"
+            stationarySinceNanos = 0L
+            return
+        }
+
+        val moving = accelDeviation >= movingAccelThreshold || gyroMagnitude >= movingGyroThreshold
+        val quiet = accelDeviation <= stationaryAccelThreshold && gyroMagnitude <= stationaryGyroThreshold
+        when {
+            moving -> {
+                sensorState = "MOVIMENTO"
+                stationarySinceNanos = 0L
+            }
+            quiet -> {
+                if (stationarySinceNanos == 0L) stationarySinceNanos = nowNanos
+                sensorState = if (nowNanos - stationarySinceNanos >= stationaryHoldNanos) "IMÓVEL" else "ESTABILIZANDO"
+            }
+            else -> {
+                sensorState = "INCONCLUSIVO"
+                stationarySinceNanos = 0L
+            }
+        }
+    }
+
+    private fun sensorSnapshot(nowNanos: Long): Triple<String, Double, Double> {
+        synchronized(sensorLock) {
+            updateSensorStateLocked(nowNanos)
+            return Triple(sensorState, accelDeviation, gyroMagnitude)
+        }
     }
 
     override fun onDestroy() {
@@ -286,10 +373,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                         1.0 / 60.0
                     }
                     val allowedDelta = max(
-                        minimumJumpAllowanceMeters,
-                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.03
+                        0.015,
+                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.008
                     )
 
+                    if (delta.isFinite() && delta > 5.0) extremeDeltaCount++
                     if (!delta.isFinite() || delta > allowedDelta) {
                         rejectedJumpCount++
                         val candidate = recoveryCandidatePose
@@ -323,6 +411,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                                 delta, recoveryCandidateFrames, recoveryStableFramesRequired
                             )
                         }
+                    } else if (sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first == "IMÓVEL") {
+                        // Keep the pose baseline current, but do not count visual-inertial drift as player movement.
+                        stationarySuppressedFrames++
+                        stationarySuppressedMeters += delta
+                        previousPose = pose
+                        lastTrackingFrameNanos = frameTimestampNanos
+                        recoveryCandidatePose = null
+                        recoveryCandidateFrames = 0
+                        lastPoseEvent = "DERIVA SUPRIMIDA · SENSORES IMÓVEL"
                     } else {
                         val oldT = old.translation
                         val newT = pose.translation
@@ -363,11 +460,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             else -> tracking.toString()
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
+        val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+        val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
+        val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
+        val sensorAgeMs = synchronized(sensorLock) {
+            val newest = min(lastAccelNanos, lastGyroNanos).takeIf { lastAccelNanos > 0L && lastGyroNanos > 0L } ?: 0L
+            if (newest > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - newest) / 1_000_000L).coerceAtLeast(0L) else -1L
+        }
         val netDisplacement = kotlin.math.sqrt(trustedNetX * trustedNetX + trustedNetY * trustedNetY + trustedNetZ * trustedNetZ)
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.5\\n" +
+            "ENERGY OPS · ARCORE 0.6\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "POSE LOCAL ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
@@ -381,8 +485,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                 "FRAMES TRACKING/SEM TRACKING: %d/%d\\n" +
                 "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
                 "ÚLTIMA DURAÇÃO SEM TRACKING: %d ms · CAUSA: %s\\n" +
-                "IDADE DO ÚLTIMO TRACKING: %d ms\\n\\n" +
-                "TESTE 360°: gire lentamente e mantenha o marcador fora da câmera.\\n" +
+                "IDADE DO ÚLTIMO TRACKING: %d ms\\n" +
+                "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n\\n" +
+                "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
                 "Imagens processadas localmente; nada é transmitido.",
             trackingText, frameCount, fps,
             t[0], t[1], t[2],
@@ -393,7 +499,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             invalidPoseCount, maxObservedDeltaMeters,
             recoveryCandidateFrames, recoveryStableFramesRequired, lastPoseEvent,
             trackingFrames, lostTrackingFrames,
-            currentLostStreak, maxLostStreak, lastLostDurationMs, lastFailureReason, trackingAge
+            currentLostStreak, maxLostStreak, lastLostDurationMs, lastFailureReason, trackingAge,
+            sensor.first, accelText, gyroText, sensorAgeMs,
+            stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount
         )
     }
 
