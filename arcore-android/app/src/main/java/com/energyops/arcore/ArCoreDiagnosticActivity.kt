@@ -683,7 +683,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.10\\n" +
+            "ENERGY OPS · ARCORE 0.10.11\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
