@@ -2,9 +2,20 @@
 
 Projeto Android isolado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões HTML v39–v62.
 
-## Versão 0.5.0 — recuperação segura de pose
+## Versão 0.6.0 — diagnóstico IMU e supressão de deriva em repouso
 
-A versão 0.5 corrige a falha identificada nos testes 0.4: uma pose rejeitada não pode substituir a última pose confiável.
+A versão 0.6 acrescenta leitura local do acelerômetro e giroscópio para distinguir repouso sustentado, movimento e leituras inconclusivas.
+
+- classifica o aparelho como **IMÓVEL** somente quando acelerômetro e giroscópio estão disponíveis, recentes e abaixo dos limiares por pelo menos 1,5 s;
+- durante IMÓVEL, mantém a baseline ARCore atualizada, mas não soma pequenos deltas ao deslocamento/caminho do jogador; registra separadamente frames e metros suprimidos;
+- em MOVIMENTO ou INCONCLUSIVO, continua a contabilizar poses aceitas, com limite de salto mais restritivo e dependente do intervalo entre frames;
+- informa desvio da magnitude do acelerômetro em relação à gravidade, magnitude do giroscópio, idade das amostras, deriva suprimida e deltas extremos;
+- se sensores estiverem ausentes ou desatualizados, não suprime a pose: o estado fica INCONCLUSIVO;
+- preserva a recuperação controlada por 5 frames estáveis após saltos e a segmentação por relocalização.
+
+**Limitação importante:** IMU não consegue provar repouso em todas as situações. Um movimento retilíneo muito lento e quase constante pode produzir pouca aceleração e ser confundido com repouso. Por isso, a métrica é experimental; os testes precisam incluir deslocamento lento contínuo. Os limiares devem ser avaliados nos dois modelos de celular.
+
+## Versão 0.5.0 — recuperação segura de pose
 
 - preserva a última pose aceita enquanto rejeita saltos;
 - valida componentes da posição e normalização do quaternion antes de usar a pose;
@@ -13,25 +24,16 @@ A versão 0.5 corrige a falha identificada nos testes 0.4: uma pose rejeitada n�
 - informa saltos rejeitados, relocalizações, poses inválidas e duração da última perda de tracking;
 - mantém métricas de deslocamento e caminho como diagnóstico local, não como medida física certificada.
 
-A recuperação controlada evita contaminar a referência com um único frame aberrante. Se o aparelho estiver realmente se movendo durante o salto, a recuperação só será aceita quando a nova pose ficar estável por 5 frames.
-
 ## Versão 0.4.0 — rejeição de saltos de pose
 
-A Activity inicial agora é `ArCoreDiagnosticActivity`. A implementação anterior `MainActivity.kt` foi preservada como referência da versão 0.1.
+A Activity inicial é `ArCoreDiagnosticActivity`. A implementação anterior `MainActivity.kt` foi preservada como referência da versão 0.1.
 
-A versão 0.4:
 - mantém câmera OpenGL ES e sessão ARCore nativa;
 - lê a pose diretamente de `Frame.camera.pose`;
 - exibe estado TRACKING/PAUSED, posição, quaternion, FPS e delta entre frames;
-- calcula o deslocamento líquido pela soma vetorial apenas dos deltas aceitos;
-- rejeita saltos de posição acima de um limite de velocidade plausível (2,5 m/s, com tolerância mínima de 8 cm);
+- rejeita saltos de posição acima de um limite de velocidade plausível;
 - reinicia a comparação entre poses após perda de tracking, sem somar a descontinuidade;
-- informa quantidade de saltos rejeitados, maior delta observado e último evento de pose;
-- mantém caminho aceito separado do deslocamento líquido;
-- processa as imagens localmente no aparelho; não grava nem transmite vídeo;
-- ainda não faz calibração por imagem, comunicação entre celulares, avatares ou combate.
-
-A rejeição é um filtro de diagnóstico, não uma correção do mapa ARCore. Movimentos reais muito rápidos também podem ser classificados como saltos; por isso, os testes devem ser feitos lentamente.
+- processa imagens localmente; não grava nem transmite vídeo.
 
 ## Abrir e compilar
 
@@ -48,36 +50,38 @@ No aparelho:
 - conceda permissão de câmera;
 - teste em ambiente bem iluminado, com paredes e objetos texturizados.
 
-## Teste obrigatório antes do multiplayer
+## Teste obrigatório da versão 0.6
 
-Faça primeiro em um aparelho:
-1. Abra o app e aguarde `TRACKING · pose atualizada`.
-2. Mova o celular lentamente para os lados e para frente/trás.
-3. Gire 90°, 180° e 360°, sem apontar novamente para qualquer marcador.
-4. Observe se a imagem da câmera continua visível e se o estado permanece TRACKING.
-5. Veja se posição e quaternion continuam mudando suavemente, sem saltos grandes.
-6. Repita em ambiente com poucos detalhes e pouca luz.
-7. Copie o diagnóstico completo ou envie uma captura de tela.
+Faça os testes em cada aparelho, separadamente:
 
-Depois repita o mesmo teste no segundo aparelho. Envie os diagnósticos dos dois separadamente.
+1. **Repouso:** apoie o celular numa superfície firme por 30 segundos. O estado deve passar a IMÓVEL; observe deriva suprimida.
+2. **Movimento lento:** segure o aparelho e caminhe em linha reta lentamente por 5–10 metros. Verifique se o estado muda para MOVIMENTO e se o deslocamento/caminho acompanha o movimento.
+3. **Giro:** gire 360° lentamente, sem apontar para marcador. Observe tracking, relocalizações e saltos rejeitados.
+4. **Movimento normal:** caminhe, pare, volte a caminhar e faça movimentos laterais.
+5. Repita em ambiente com poucos detalhes e pouca luz, apenas para comparar a estabilidade.
+6. Envie o diagnóstico completo de cada teste e de cada aparelho.
 
-## Como interpretar o diagnóstico 0.5
+Não compare diretamente as coordenadas locais dos dois celulares nesta fase.
 
-- **Deslocamento líquido do segmento:** soma vetorial dos deltas aceitos desde a última baseline/relocalização. Não inclui saltos entre referenciais.
-- **Caminho aceito do segmento:** soma dos deltas aceitos de pelo menos 2 cm desde a última baseline/relocalização. Não é distância física certificada.
-- **Saltos rejeitados:** quantidade de deltas acima do limite calculado a partir do intervalo entre frames.
-- **Maior delta bruto:** maior mudança bruta observada entre poses; valores absurdos devem ser tratados como anomalias, não como movimento.\n- **Relocalizações:** quantidade de novas referências aceitas após 5 frames estáveis.\n- **Poses inválidas:** leituras com posição/quaternion fora dos limites de validade.\n- **Duração sem tracking:** duração da última interrupção até o tracking retornar.
-- **Último evento de pose:** informa se o último delta foi aceito, rejeitado ou se a comparação está sendo reiniciada.
-- **Perda atual/máxima:** quantidade de frames consecutivos sem TRACKING e maior sequência observada.
-- **Última causa PAUSED:** motivo informado pelo ARCore na última perda.
+## Como interpretar o diagnóstico 0.6
 
+- **Deslocamento líquido/caminho aceito:** métricas do segmento atual; não são medidas físicas certificadas.
+- **Sensores:** IMÓVEL, MOVIMENTO, ESTABILIZANDO ou INCONCLUSIVO.
+- **|a|-g:** diferença entre a magnitude do acelerômetro e a gravidade aproximada (m/s²).
+- **gyro:** magnitude angular (rad/s).
+- **Deriva suprimida:** deltas ignorados durante estado IMÓVEL; não representa distância real percorrida.
+- **Saltos rejeitados/poses inválidas:** leituras que não passaram pelos filtros.
+- **Relocalizações:** novas referências aceitas após 5 frames estáveis.
+- **Deltas extremos:** mudanças brutas acima de 5 m entre poses consecutivas; são anomalias, não movimento plausível.
+- **Perda atual/máxima:** frames consecutivos sem TRACKING e maior sequência observada.
+- **Última duração sem tracking:** duração da interrupção mais recente.
 
 ## Próximas fases
 
-**Próxima fase — calibração espacial:** adicionar uma imagem de referência ARCore (Augmented Images), criar uma âncora local quando a imagem for reconhecida e preservar o tracking visual-inercial ao perder a imagem.
+**Calibração espacial:** adicionar uma imagem de referência ARCore (Augmented Images), criar uma âncora local quando reconhecida e preservar o tracking visual-inercial ao perder a imagem.
 
-**Fase seguinte — alinhamento multiplayer:** definir e validar a transformação entre o mundo ARCore de cada celular e um referencial comum. A pose de um aparelho nunca deve ser comparada diretamente com coordenadas locais do outro.
+**Alinhamento multiplayer:** definir e validar a transformação entre o mundo ARCore de cada celular e um referencial comum. Coordenadas locais de aparelhos distintos nunca devem ser comparadas diretamente.
 
-**Fase posterior — avatares e combate:** compartilhar poses e estado de tracking; renderizar avatares em 360°; bloquear tiros/dano quando a pose estiver antiga ou sem tracking confiável.
+**Avatares e combate:** compartilhar poses e estado de tracking; renderizar avatares em 360°; bloquear tiros/dano quando a pose estiver antiga ou sem tracking confiável.
 
-Importante: ARCore mantém o tracking local, mas dois aparelhos não compartilham automaticamente o mesmo sistema de coordenadas. Para sincronização robusta será necessário estabelecer um referencial comum e corrigir deriva. A perda de visão da imagem de calibração, por si só, não deve encerrar o tracking local.
+ARCore mantém o tracking local, mas dois aparelhos não compartilham automaticamente o mesmo sistema de coordenadas. Será necessário estabelecer um referencial comum e corrigir deriva. A perda de visão da imagem de calibração, por si só, não deve encerrar o tracking local.
