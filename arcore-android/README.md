@@ -2,7 +2,7 @@
 
 Projeto Android isolado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões HTML v39–v62.
 
-## Versão 0.2.0 — diagnóstico nativo de tracking
+## Versão 0.3.0 — diagnóstico nativo de tracking
 
 A Activity inicial agora é `ArCoreDiagnosticActivity`. A implementação anterior `MainActivity.kt` foi preservada como referência da versão 0.1.
 
@@ -11,7 +11,10 @@ A versão 0.2:
 - inicia uma sessão ARCore nativa;
 - lê a pose da câmera diretamente de `Frame.camera.pose`;
 - informa TRACKING, PAUSED e o motivo de falha do tracking;
-- exibe posição, quaternion, FPS, delta de posição/rotação e deslocamento acumulado;
+- exibe posição, quaternion, FPS e delta de posição/rotação;
+- separa deslocamento líquido desde a primeira pose válida do caminho filtrado (só aceita deslocamentos de pelo menos 2 cm desde a última pose contabilizada);
+- registra perdas consecutivas de tracking, maior sequência de perdas e última causa de estado PAUSED;
+- zera a comparação entre frames ao perder tracking, evitando somar saltos entre sessões de tracking;
 - processa as imagens localmente no aparelho; não grava nem transmite vídeo;
 - ainda não faz calibração por imagem, comunicação entre celulares, avatares ou combate.
 
@@ -43,9 +46,16 @@ Faça primeiro em um aparelho:
 
 Depois repita o mesmo teste no segundo aparelho. Envie os diagnósticos dos dois separadamente.
 
+## Como interpretar o diagnóstico 0.3
+
+- **Deslocamento líquido:** distância entre a primeira pose TRACKING e a pose atual; parado, deve permanecer próximo de zero, embora deriva do mapa possa fazê-lo crescer.
+- **Caminho filtrado:** soma deslocamentos de pelo menos 2 cm desde a última pose contabilizada; reduz a soma do ruído por frame, mas não é uma medição certificada de distância física.
+- **Perda atual/máxima:** quantidade de frames consecutivos sem TRACKING e maior sequência observada.
+- **Última causa PAUSED:** motivo informado pelo ARCore na última perda.
+
 ## Próximas fases
 
-**0.3 — calibração espacial:** adicionar uma imagem de referência ARCore (Augmented Images), criar uma âncora local quando a imagem for reconhecida e preservar o tracking visual-inercial ao perder a imagem.
+**0.4 — calibração espacial:** adicionar uma imagem de referência ARCore (Augmented Images), criar uma âncora local quando a imagem for reconhecida e preservar o tracking visual-inercial ao perder a imagem.
 
 **0.4 — alinhamento multiplayer:** definir e validar a transformação entre o mundo ARCore de cada celular e um referencial comum. A pose de um aparelho nunca deve ser comparada diretamente com coordenadas locais do outro.
 
