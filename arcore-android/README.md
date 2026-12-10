@@ -1,12 +1,11 @@
-# ENERGY OPS ARCore 0.10.4
+# ENERGY OPS ARCore 0.10.5
 
-## Versão 0.10.4 — seleção explícita da imagem 1920x1080
+## Versão 0.10.5 — retorno a 1280x720 e diagnóstico de rejeições
 
-- mantém foco FIXED e captura BLOCKING;
-- filtra configurações da câmera para 30 FPS;
-- seleciona explicitamente a configuração com imagem CPU 1920x1080 quando disponível;
-- usa a primeira configuração suportada como fallback, caso 1920x1080 não esteja disponível;
-- exibe a versão do aplicativo, a configuração efetivamente selecionada e as opções detectadas;
-- mantém inalterados os filtros de movimento, limites de velocidade e recuperação em cinco frames.
+- seleciona preferencialmente a imagem CPU 1280x720, mantendo 30 FPS e foco FIXED;
+- mantém captura BLOCKING;
+- mantém inalterados os filtros, o limite de velocidade e a recuperação em cinco frames;
+- corrige a versão exibida na tela;
+- acrescenta contadores de rejeições próximas do limite permitido, maior delta nessa faixa e maior limite de deslocamento calculado.
 
-**Objetivo do teste:** comparar a estabilidade usando 1920x1080 com os resultados anteriores em 640x480 e 1280x720. A imagem CPU de maior resolução pode fornecer mais detalhes visuais ao processamento, mas também pode aumentar o custo de processamento e não garante melhor rastreamento. Não alteramos simultaneamente os filtros de pose, para isolar o efeito da resolução.
+**Objetivo:** os testes em 1920x1080 tiveram mais perda de tracking durante o giro de 360° do que os testes em 1280x720. Esta versão retorna à resolução intermediária e mede se os saltos rejeitados durante a caminhada estão apenas ligeiramente acima do limite ou são grandes descontinuidades. Nenhum filtro de movimento foi afrouxado.
