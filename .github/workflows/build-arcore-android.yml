@@ -6,6 +6,10 @@ on:
     paths:
       - "arcore-android/**"
       - ".github/workflows/build-arcore-android.yml"
+  pull_request:
+    paths:
+      - "arcore-android/**"
+      - ".github/workflows/build-arcore-android.yml"
 
 permissions:
   contents: read
