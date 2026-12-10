@@ -277,6 +277,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         recoveryCandidatePose = null
         recoveryCandidateFrames = 0
         lastTrackingFrameNanos = 0L
+        currentLostStreak = 0L
+        trustedNetX = 0.0
+        trustedNetY = 0.0
+        trustedNetZ = 0.0
+        filteredPathMeters = 0.0
+        previousTrackingState = "APP_PAUSADO"
         sensorManager.unregisterListener(this)
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
