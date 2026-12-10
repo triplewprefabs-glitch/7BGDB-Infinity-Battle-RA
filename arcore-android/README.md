@@ -1,3 +1,13 @@
+# ENERGY OPS ARCore 0.9.0
+
+## Mudança da versão 0.9.0 — seleção de câmera com maior resolução
+
+Os diagnósticos 0.8 mostraram imagem de câmera 640x480, textura 1920x1080 e falhas predominantes `INSUFFICIENT_FEATURES`. A versão 0.9 consulta as configurações de câmera suportadas pelo aparelho e seleciona a maior resolução de imagem entre as configurações cuja faixa de FPS termina em 30 FPS. Se o aparelho não oferecer nenhuma configuração desse grupo, usa a maior resolução entre as configurações disponíveis.
+
+O diagnóstico exibe a configuração selecionada e até seis opções suportadas, com resolução e faixa de FPS. Mantém foco AUTO, filtros de pose, limites de salto e recuperação da 0.8. Não altera o protocolo multiplayer.
+
+**Objetivo do teste:** verificar se a maior resolução de imagem reduz perdas por falta de pontos visuais sem sacrificar a estabilidade de processamento. O FPS exibido pela interface é o FPS de renderização; a faixa de FPS da câmera é mostrada separadamente.
+
 # ENERGY OPS · ARCore Android nativo
 
 Projeto Android isolado dos protótipos WebXR. Não altera `index.html`, os modos Treino/Fuzileiro Espacial nem as versões HTML.
