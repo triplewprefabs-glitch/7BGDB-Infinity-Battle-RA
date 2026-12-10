@@ -80,6 +80,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var relocalizationCount = 0L
     private var invalidPoseCount = 0L
     private var lostStartedAtNanos = 0L
+    // Keeps one logical loss episode open across Android app pauses/resumes.
+    private var lossEpisodeOpen = false
     private var lastLostDurationMs = 0L
     private var lastTrackingFrameNanos = 0L
     private var trustedNetX = 0.0
@@ -448,6 +450,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             currentLostStreak = 0L
             lastTrackingAt = now
             activeFailureReason = "NONE"
+            lossEpisodeOpen = false
 
             if (!isValidPose(pose)) {
                 invalidPoseCount++
@@ -571,9 +574,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
             activeFailureReason = reasonKey
             if (lostStartedAtNanos == 0L) {
-                val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
-                val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
-                lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
+                // Duration is split at onPause/onResume, but the logical loss episode
+                // remains open so a background pause cannot count the same episode twice.
+                if (!lossEpisodeOpen) {
+                    val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
+                    val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
+                    lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
+                    lossEpisodeOpen = true
+                }
                 lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             }
             if (previousPose != null) {
@@ -608,6 +616,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val pausedImuSummary = pausedImuFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val lossEpisodeSensorSummary = lossEpisodeSensorCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val totalLossEpisodes = lossEpisodeSensorCounts.values.sum()
         val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
         val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
@@ -654,6 +663,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "FALHAS/EPISÓDIOS: %s\\n" +
                 "FALHAS/FRAMES: %s\\n" +
                 "PAUSED/IMU FRAMES: %s\\n" +
+                "EPISÓDIOS DE PERDA (TOTAL): %d\\n" +
                 "EPISÓDIOS DE PERDA/IMU: %s\\n" +
                 "CAUSA MAIS FREQUENTE: %s\\n" +
                 "%s\\n" +
@@ -678,7 +688,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastAppPausedDurationMs, maxAppPausedDurationMs, totalAppPausedDurationMs,
             lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
-            failureSummary, failureFrameSummary, pausedImuSummary, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
+            failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
             nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
