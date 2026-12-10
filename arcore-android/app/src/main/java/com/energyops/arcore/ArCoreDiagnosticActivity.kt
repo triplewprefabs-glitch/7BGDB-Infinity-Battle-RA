@@ -44,7 +44,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.11
+ * ENERGY OPS ARCore 0.10.12
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -56,7 +56,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.11\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.12\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -119,6 +119,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val recoveryStableFramesRequired = 3
     private val recoveryPositionToleranceMeters = 0.45
     private val recoveryRotationToleranceDegrees = 35.0
+    // During fast physical rotation, permit a wider stable-baseline window.
+    // This only creates a new segment; it never counts the jump as movement.
+    private val rotationRecoveryPositionToleranceMeters = 0.75
+    private val rotationRecoveryAngleToleranceDegrees = 55.0
+    private val rotationRecoveryGyroThreshold = 0.20
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
@@ -206,13 +211,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         fun addCopyButton(row: LinearLayout, label: String, weight: Float = 1f, action: () -> Unit) {
             val button = Button(this).apply {
                 text = label
-                textSize = 10f
+                textSize = 12f
                 isAllCaps = false
-                setPadding(2, 0, 2, 0)
-                minHeight = 38
+                setPadding(6, 3, 6, 3)
+                minHeight = 54
                 setOnClickListener { action() }
             }
-            row.addView(button, LinearLayout.LayoutParams(0, 40, weight).apply {
+            row.addView(button, LinearLayout.LayoutParams(0, 56, weight).apply {
                 setMargins(2, 1, 2, 1)
             })
         }
@@ -537,9 +542,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         }
                         rejectedJumpCount++
                         val candidate = recoveryCandidatePose
+                        val recoveryImu = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+                        val rotatingRecovery = recoveryImu.first == "MOVIMENTO" &&
+                            recoveryImu.third.isFinite() &&
+                            recoveryImu.third >= rotationRecoveryGyroThreshold
+                        val positionTolerance = if (rotatingRecovery)
+                            rotationRecoveryPositionToleranceMeters else recoveryPositionToleranceMeters
+                        val angleTolerance = if (rotatingRecovery)
+                            rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
                         if (candidate != null &&
-                            distanceBetween(candidate, pose) <= recoveryPositionToleranceMeters &&
-                            rotationDeltaDegrees(candidate, pose) <= recoveryRotationToleranceDegrees
+                            distanceBetween(candidate, pose) <= positionTolerance &&
+                            rotationDeltaDegrees(candidate, pose) <= angleTolerance
                         ) {
                             recoveryCandidateFrames++
                         } else {
@@ -560,7 +573,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             relocalizationCount++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
-                            lastPoseEvent = "RELOCALIZAÇÃO CONTROLADA · NOVO SEGMENTO"
+                            lastPoseEvent = if (rotatingRecovery)
+                                "RELOCALIZAÇÃO GIRO · NOVO SEGMENTO"
+                            else "RELOCALIZAÇÃO CONTROLADA · NOVO SEGMENTO"
                         } else {
                             // Crucial: do not replace the last trusted pose with a rejected jump.
                             lastPoseEvent = String.format(
