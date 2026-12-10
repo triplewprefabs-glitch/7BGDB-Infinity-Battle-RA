@@ -32,7 +32,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.4
+ * ENERGY OPS ARCore 0.5
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -43,7 +43,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.4\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.5\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -59,6 +59,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private var lostTrackingFrames = 0L
     private var filteredPathMeters = 0.0
     private var previousPose: Pose? = null
+    private var recoveryCandidatePose: Pose? = null
+    private var recoveryCandidateFrames = 0
+    private var relocalizationCount = 0L
+    private var invalidPoseCount = 0L
+    private var lostStartedAtNanos = 0L
+    private var lastLostDurationMs = 0L
     private var lastTrackingFrameNanos = 0L
     private var trustedNetX = 0.0
     private var trustedNetY = 0.0
@@ -72,6 +78,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private val movementThresholdMeters = 0.02
     private val maximumPlausibleSpeedMetersPerSecond = 2.5
     private val minimumJumpAllowanceMeters = 0.08
+    private val recoveryStableFramesRequired = 5
+    private val recoveryPositionToleranceMeters = 0.12
+    private val recoveryRotationToleranceDegrees = 12.0
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
@@ -243,64 +252,108 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
 
         if (tracking == TrackingState.TRACKING) {
             trackingFrames++
+            if (lostStartedAtNanos > 0L) {
+                lastLostDurationMs = ((android.os.SystemClock.elapsedRealtimeNanos() - lostStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+                lostStartedAtNanos = 0L
+            }
             currentLostStreak = 0L
             lastTrackingAt = now
-            val old = previousPose
-            if (old == null) {
+
+            if (!isValidPose(pose)) {
+                invalidPoseCount++
                 lastDeltaMeters = 0.0
                 lastDeltaDegrees = 0.0
-                lastPoseEvent = "BASELINE TRACKING"
+                lastPoseEvent = "POSE INVALIDA · REFERÊNCIA PRESERVADA"
+                recoveryCandidatePose = null
+                recoveryCandidateFrames = 0
             } else {
-                val oldT = old.translation
-                val newT = pose.translation
-                val dx = newT[0] - oldT[0]
-                val dy = newT[1] - oldT[1]
-                val dz = newT[2] - oldT[2]
-                val delta = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).toDouble()
-                lastDeltaMeters = delta
-                if (delta > maxObservedDeltaMeters) maxObservedDeltaMeters = delta
-
-                val oq = old.rotationQuaternion
-                val dot = abs(oq[0] * q[0] + oq[1] * q[1] + oq[2] * q[2] + oq[3] * q[3])
-                lastDeltaDegrees = Math.toDegrees(2.0 * acos(min(1.0, dot.toDouble())))
-
-                val elapsedSeconds = if (lastTrackingFrameNanos > 0L && frameTimestampNanos > lastTrackingFrameNanos) {
-                    (frameTimestampNanos - lastTrackingFrameNanos) / 1_000_000_000.0
+                val old = previousPose
+                if (old == null) {
+                    previousPose = pose
+                    lastTrackingFrameNanos = frameTimestampNanos
+                    lastDeltaMeters = 0.0
+                    lastDeltaDegrees = 0.0
+                    lastPoseEvent = "NOVA BASELINE TRACKING"
                 } else {
-                    1.0 / 60.0
-                }
-                // Cap elapsed time so a long frame gap cannot legitimize a relocalization jump.
-                val allowedDelta = max(
-                    minimumJumpAllowanceMeters,
-                    min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.03
-                )
+                    val delta = distanceBetween(old, pose)
+                    lastDeltaMeters = delta
+                    if (delta.isFinite() && delta > maxObservedDeltaMeters) maxObservedDeltaMeters = delta
+                    lastDeltaDegrees = rotationDeltaDegrees(old, pose)
 
-                if (delta > allowedDelta) {
-                    rejectedJumpCount++
-                    lastPoseEvent = String.format(Locale.US, "SALTO REJEITADO %.3fm > %.3fm", delta, allowedDelta)
-                    // Rebase the comparison only; never add this discontinuity to measured movement.
-                } else {
-                    trustedNetX += dx
-                    trustedNetY += dy
-                    trustedNetZ += dz
-                    if (delta >= movementThresholdMeters) {
-                        filteredPathMeters += delta
+                    val elapsedSeconds = if (lastTrackingFrameNanos > 0L && frameTimestampNanos > lastTrackingFrameNanos) {
+                        (frameTimestampNanos - lastTrackingFrameNanos) / 1_000_000_000.0
+                    } else {
+                        1.0 / 60.0
                     }
-                    lastPoseEvent = "POSE ACEITA"
+                    val allowedDelta = max(
+                        minimumJumpAllowanceMeters,
+                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.03
+                    )
+
+                    if (!delta.isFinite() || delta > allowedDelta) {
+                        rejectedJumpCount++
+                        val candidate = recoveryCandidatePose
+                        if (candidate != null &&
+                            distanceBetween(candidate, pose) <= recoveryPositionToleranceMeters &&
+                            rotationDeltaDegrees(candidate, pose) <= recoveryRotationToleranceDegrees
+                        ) {
+                            recoveryCandidateFrames++
+                        } else {
+                            recoveryCandidatePose = pose
+                            recoveryCandidateFrames = 1
+                        }
+
+                        if (recoveryCandidateFrames >= recoveryStableFramesRequired) {
+                            // A stable new pose is treated as a relocalization, never as player movement.
+                            previousPose = pose
+                            lastTrackingFrameNanos = frameTimestampNanos
+                            trustedNetX = 0.0
+                            trustedNetY = 0.0
+                            trustedNetZ = 0.0
+                            filteredPathMeters = 0.0
+                            relocalizationCount++
+                            recoveryCandidatePose = null
+                            recoveryCandidateFrames = 0
+                            lastPoseEvent = "RELOCALIZAÇÃO CONTROLADA · NOVO SEGMENTO"
+                        } else {
+                            // Crucial: do not replace the last trusted pose with a rejected jump.
+                            lastPoseEvent = String.format(
+                                Locale.US,
+                                "SALTO REJEITADO %.3fm · RECUPERAÇÃO %d/%d",
+                                delta, recoveryCandidateFrames, recoveryStableFramesRequired
+                            )
+                        }
+                    } else {
+                        val oldT = old.translation
+                        val newT = pose.translation
+                        val dx = newT[0] - oldT[0]
+                        val dy = newT[1] - oldT[1]
+                        val dz = newT[2] - oldT[2]
+                        trustedNetX += dx
+                        trustedNetY += dy
+                        trustedNetZ += dz
+                        if (delta >= movementThresholdMeters) filteredPathMeters += delta
+                        previousPose = pose
+                        lastTrackingFrameNanos = frameTimestampNanos
+                        recoveryCandidatePose = null
+                        recoveryCandidateFrames = 0
+                        lastPoseEvent = "POSE ACEITA"
+                    }
                 }
             }
-            previousPose = pose
-            lastTrackingFrameNanos = frameTimestampNanos
         } else {
             lostTrackingFrames++
             currentLostStreak++
             if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
             lastFailureReason = camera.trackingFailureReason.toString()
+            if (lostStartedAtNanos == 0L) lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             previousPose = null
+            recoveryCandidatePose = null
+            recoveryCandidateFrames = 0
             lastTrackingFrameNanos = 0L
             lastDeltaMeters = 0.0
             lastDeltaDegrees = 0.0
-            lastPoseEvent = "BASELINE SERÁ REINICIADA APÓS PERDA"
+            lastPoseEvent = "SEM TRACKING · AGUARDANDO NOVA BASELINE"
         }
 
         val trackingText = when (tracking) {
@@ -314,31 +367,50 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.4\n" +
-                "ESTADO: %s\n" +
-                "FRAMES: %d · FPS: %.1f\n" +
-                "POSE LOCAL ARCORE (m)\nX: %.3f   Y: %.3f   Z: %.3f\n" +
-                "QUATERNION\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\n" +
-                "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\n" +
-                "DESLOCAMENTO LÍQUIDO VALIDADO: %.3f m\n" +
-                "CAMINHO ACEITO (passos >= 2 cm): %.3f m\n" +
-                "SALTOS REJEITADOS: %d · MAIOR DELTA OBSERVADO: %.3f m\n" +
-                "ÚLTIMO EVENTO DE POSE: %s\n" +
-                "FRAMES TRACKING/SEM TRACKING: %d/%d\n" +
-                "PERDA ATUAL/MÁXIMA: %d/%d frames\n" +
-                "ÚLTIMA CAUSA PAUSED: %s\n" +
-                "IDADE DO ÚLTIMO TRACKING: %d ms\n\n" +
-                "TESTE 360°: gire lentamente e mantenha o marcador fora da câmera.\n" +
-                "As imagens são processadas localmente; nada é transmitido.",
+            "ENERGY OPS · ARCORE 0.5\\n" +
+                "ESTADO: %s\\n" +
+                "FRAMES: %d · FPS: %.1f\\n" +
+                "POSE LOCAL ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
+                "QUATERNION\\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\\n" +
+                "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\\n" +
+                "DESLOCAMENTO LÍQUIDO DO SEGMENTO: %.3f m\\n" +
+                "CAMINHO ACEITO DO SEGMENTO: %.3f m\\n" +
+                "SALTOS REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
+                "POSES INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
+                "RECUPERAÇÃO: %d/%d frames · EVENTO: %s\\n" +
+                "FRAMES TRACKING/SEM TRACKING: %d/%d\\n" +
+                "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
+                "ÚLTIMA DURAÇÃO SEM TRACKING: %d ms · CAUSA: %s\\n" +
+                "IDADE DO ÚLTIMO TRACKING: %d ms\\n\\n" +
+                "TESTE 360°: gire lentamente e mantenha o marcador fora da câmera.\\n" +
+                "Imagens processadas localmente; nada é transmitido.",
             trackingText, frameCount, fps,
             t[0], t[1], t[2],
             q[0], q[1], q[2], q[3],
             lastDeltaMeters, lastDeltaDegrees,
             netDisplacement, filteredPathMeters,
-            rejectedJumpCount, maxObservedDeltaMeters, lastPoseEvent,
+            rejectedJumpCount, relocalizationCount,
+            invalidPoseCount, maxObservedDeltaMeters,
+            recoveryCandidateFrames, recoveryStableFramesRequired, lastPoseEvent,
             trackingFrames, lostTrackingFrames,
-            currentLostStreak, maxLostStreak, lastFailureReason, trackingAge
+            currentLostStreak, maxLostStreak, lastLostDurationMs, lastFailureReason, trackingAge
         )
+    }
+
+    private fun isValidPose(pose: Pose): Boolean {
+        val t = pose.translation
+        val q = pose.rotationQuaternion
+        if (t.any { !it.isFinite() || abs(it) > 1000f }) return false
+        if (q.any { !it.isFinite() }) return false
+        val norm = kotlin.math.sqrt(q.sumOf { (it * it).toDouble() })
+        return norm.isFinite() && norm in 0.8..1.2
+    }
+
+    private fun rotationDeltaDegrees(a: Pose, b: Pose): Double {
+        val aq = a.rotationQuaternion
+        val bq = b.rotationQuaternion
+        val dot = abs(aq[0] * bq[0] + aq[1] * bq[1] + aq[2] * bq[2] + aq[3] * bq[3])
+        return Math.toDegrees(2.0 * acos(min(1.0, dot.toDouble())))
     }
 
     private fun distanceBetween(a: Pose, b: Pose): Double {
