@@ -534,6 +534,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (newest > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - newest) / 1_000_000L).coerceAtLeast(0L) else -1L
         }
         val netDisplacement = kotlin.math.sqrt(trustedNetX * trustedNetX + trustedNetY * trustedNetY + trustedNetZ * trustedNetZ)
+        val rawPoseAvailable = tracking == TrackingState.TRACKING && isValidPose(pose)
+        val rawX = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[0]) else "N/D"
+        val rawY = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[1]) else "N/D"
+        val rawZ = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[2]) else "N/D · TRACKING INDISPONÍVEL"
+        val rawQx = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[0]) else "N/D"
+        val rawQy = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[1]) else "N/D"
+        val rawQz = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[2]) else "N/D"
+        val rawQw = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[3]) else "N/D"
         val trustedT = lastTrustedPose?.translation
         val trustedX = trustedT?.get(0)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
         val trustedY = trustedT?.get(1)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
@@ -544,9 +552,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             "ENERGY OPS · ARCORE 0.10\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
-                "POSE BRUTA ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
+                "POSE BRUTA ARCORE (m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ÚLTIMA POSE ACEITA (m)\\nX: %s   Y: %s   Z: %s\\n" +
-                "QUATERNION\\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\\n" +
+                "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
                 "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\\n" +
                 "DESLOCAMENTO LÍQUIDO DO SEGMENTO: %.3f m\\n" +
                 "CAMINHO ACEITO DO SEGMENTO: %.3f m\\n" +
@@ -568,9 +576,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
                 "Imagens processadas localmente; nada é transmitido.",
             trackingText, frameCount, fps,
-            t[0], t[1], t[2],
+            rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
-            q[0], q[1], q[2], q[3],
+            rawQx, rawQy, rawQz, rawQw,
             lastDeltaMeters, lastDeltaDegrees,
             netDisplacement, filteredPathMeters,
             rejectedJumpCount, relocalizationCount,
