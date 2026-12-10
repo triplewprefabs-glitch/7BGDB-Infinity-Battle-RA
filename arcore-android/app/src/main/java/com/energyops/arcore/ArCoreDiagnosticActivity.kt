@@ -39,7 +39,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.9
+ * ENERGY OPS ARCore 0.10.11
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -50,7 +50,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.10\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.11\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -107,12 +107,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
         "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
     )
-    private val movementThresholdMeters = 0.02
-    private val maximumPlausibleSpeedMetersPerSecond = 2.5
-    private val minimumJumpAllowanceMeters = 0.08
-    private val recoveryStableFramesRequired = 5
-    private val recoveryPositionToleranceMeters = 0.25
-    private val recoveryRotationToleranceDegrees = 20.0
+    private val movementThresholdMeters = 0.01
+    private val maximumPlausibleSpeedMetersPerSecond = 5.0
+    private val minimumJumpAllowanceMeters = 0.04
+    private val recoveryStableFramesRequired = 3
+    private val recoveryPositionToleranceMeters = 0.45
+    private val recoveryRotationToleranceDegrees = 35.0
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
@@ -167,12 +167,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
         statusView = TextView(this).apply {
             text = status.get()
-            textSize = 13f
+            textSize = 7.5f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundColor(0xD908111D.toInt())
-            setPadding(18, 18, 18, 18)
+            setPadding(7, 7, 7, 7)
             gravity = Gravity.TOP or Gravity.START
             typeface = android.graphics.Typeface.MONOSPACE
+            includeFontPadding = false
+            setLineSpacing(0f, 0.88f)
+            setHorizontallyScrolling(false)
         }
         val root = FrameLayout(this)
         root.addView(glView, FrameLayout.LayoutParams(
@@ -481,8 +484,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         1.0 / 60.0
                     }
                     val allowedDelta = max(
-                        0.015,
-                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.008
+                        minimumJumpAllowanceMeters,
+                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.02
                     )
 
                     if (allowedDelta.isFinite() && allowedDelta > maxAllowedDeltaMeters) maxAllowedDeltaMeters = allowedDelta
@@ -643,35 +646,35 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             "ENERGY OPS · ARCORE 0.10.10\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
-                "POSE BRUTA ARCORE (m)\\nX: %s   Y: %s   Z: %s\\n" +
-                "ÚLTIMA POSE ACEITA (m)\\nX: %s   Y: %s   Z: %s\\n" +
+                "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
+                "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
-                "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\\n" +
-                "DESLOCAMENTO LÍQUIDO DO SEGMENTO: %.3f m\\n" +
-                "CAMINHO ACEITO DO SEGMENTO: %.3f m\\n" +
-                "SALTOS REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
-                "POSES INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
-                "RECUPERAÇÃO: %d/%d frames · EVENTO: %s\\n" +
-                "SEGMENTOS: %d · INTERRUPÇÕES: %d\\n" +
-                "FRAMES TRACKING/SEM TRACKING: %d/%d\\n" +
-                "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
-                "PERDA ATIVA ÚLTIMA/MÁX./ACUM.: %d/%d/%d ms\\n" +
-                "APP PAUSADO ÚLTIMA/MÁX./ACUM.: %d/%d/%d ms\\n" +
+                "DELTA: %.3f m · %.2f°\\n" +
+                "LÍQUIDO SEG.: %.3f m\\n" +
+                "CAMINHO SEG.: %.3f m\\n" +
+                "REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
+                "INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
+                "RECUP: %d/%d frames · EVENTO: %s\\n" +
+                "SEG: %d · INTERRUPÇÕES: %d\\n" +
+                "TRACK/SEM: %d/%d\\n" +
+                "PERDA FRAMES: %d/%d frames\\n" +
+                "PERDA ATIVA ms: %d/%d/%d ms\\n" +
+                "APP PAUSADO ms: %d/%d/%d ms\\n" +
                 "CAUSA: %s\\n" +
-                "IDADE DO ÚLTIMO TRACKING: %d ms\\n" +
-                "TRANSIÇÕES: %d · ÚLTIMA: %s\\n" +
-                "FALHAS/EPISÓDIOS: %s\\n" +
-                "FALHAS/FRAMES: %s\\n" +
-                "PAUSED/IMU FRAMES: %s\\n" +
-                "EPISÓDIOS DE PERDA (TOTAL): %d\\n" +
-                "EPISÓDIOS DE PERDA/IMU: %s\\n" +
-                "CAUSA MAIS FREQUENTE: %s\\n" +
+                "IDADE TRACK: %d ms\\n" +
+                "TRANS: %d · ÚLTIMA: %s\\n" +
+                "FALHA/EP: %s\\n" +
+                "FALHA/FR: %s\\n" +
+                "PAUSED/IMU: %s\\n" +
+                "EP PERDA: %d\\n" +
+                "EP/IMU: %s\\n" +
+                "CAUSA TOP: %s\\n" +
                 "%s\\n" +
-                "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
-                "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
-                "REJEIÇÕES PRÓXIMAS DO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
+                "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
+                "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
-                "Imagens processadas localmente; nada é transmitido.",
+                "Câmera processada localmente.",
             trackingText, frameCount, fps,
             rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
