@@ -211,13 +211,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         fun addCopyButton(row: LinearLayout, label: String, weight: Float = 1f, action: () -> Unit) {
             val button = Button(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 13f
                 isAllCaps = false
-                setPadding(6, 3, 6, 3)
-                minHeight = 54
+                setPadding(dp(5), dp(3), dp(5), dp(3))
+                minHeight = dp(52)
                 setOnClickListener { action() }
             }
-            row.addView(button, LinearLayout.LayoutParams(0, 56, weight).apply {
+            row.addView(button, LinearLayout.LayoutParams(0, dp(56), weight).apply {
                 setMargins(2, 1, 2, 1)
             })
         }
@@ -876,6 +876,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
             .apply { put(values); position(0) }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun saveAndCopyTest(testName: String) {
         val snapshot = status.get().trim()
