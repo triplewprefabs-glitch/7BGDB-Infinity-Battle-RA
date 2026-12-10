@@ -187,6 +187,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
             if (arSession == null) {
                 val session = Session(this)
+                val cameraFilter = CameraConfigFilter(session).apply {
+                    targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
+                }
+                val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
+                val preferredConfig = supportedConfigs.firstOrNull {
+                    it.imageSize.width == 1280 && it.imageSize.height == 720
+                } ?: supportedConfigs.firstOrNull()
+                if (preferredConfig != null) {
+                    session.cameraConfig = preferredConfig
+                }
                 val config = Config(session)
                 config.updateMode = Config.UpdateMode.BLOCKING
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
@@ -197,16 +207,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 val image = selected.imageSize
                 val texture = selected.textureSize
                 val fpsRange = selected.fpsRange
-                val cameraFilter = CameraConfigFilter(session).apply {
-                    targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
-                }
-                val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
                 val optionsSummary = supportedConfigs.take(6).joinToString(",") { option ->
                     "${option.imageSize.width}x${option.imageSize.height}/${option.textureSize.width}x${option.textureSize.height}"
                 }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nOPÇÕES 30FPS (%d): %s",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
                     fpsRange.lower, fpsRange.upper, supportedConfigs.size, optionsSummary
                 )
