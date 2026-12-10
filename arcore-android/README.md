@@ -1,14 +1,14 @@
-# ENERGY OPS ARCore 0.10.1
+# ENERGY OPS ARCore 0.10.2
 
-## Versão 0.10.1 — contagem de quadros reais da câmera
+## Versão 0.10.2 — foco e inventário das configurações de câmera
 
-- altera `Config.UpdateMode` para `BLOCKING`, que aguarda uma nova imagem até o limite interno do ARCore;
-- compara `Frame.timestamp` e processa cada imagem da câmera somente uma vez, mesmo quando `Session.update()` devolve novamente o último quadro;
-- o contador FRAMES e os contadores de tracking/falhas passam a refletir imagens únicas da câmera, não cada chamada de renderização;
-- FPS passa a ser calculado pelo intervalo entre timestamps de imagens novas;
-- mantém foco AUTO, configuração padrão de câmera, filtros de pose e proteção contra poses inválidas.
+- muda o foco de AUTO para FIXED, recomendado pela documentação do ARCore como geralmente melhor para rastreamento;
+- mantém a configuração de câmera atualmente escolhida pelo ARCore, sem forçar resolução ou alterar o fluxo de imagens;
+- consulta as configurações disponíveis para 30 FPS e exibe até seis opções de resolução CPU/GPU na tela;
+- mantém o processamento de imagens únicas por `Frame.timestamp`, introduzido na 0.10.1;
+- mantém os filtros de movimento, a recuperação em cinco frames e a rejeição de saltos.
 
-**Importante:** os números de frames e interrupções desta versão não devem ser comparados diretamente com relatórios anteriores, pois os relatórios antigos podiam contar várias vezes a mesma imagem da câmera. Esta alteração corrige a medição; não promete, por si só, melhorar o tracking do ARCore.
+**Objetivo do teste:** verificar se o foco FIXED melhora a estabilidade e descobrir quais resoluções o aparelho realmente oferece antes de escolher uma configuração diferente. Esta versão não promete corrigir por si só as perdas de tracking.
 
 # ENERGY OPS ARCore 0.9.0
 
