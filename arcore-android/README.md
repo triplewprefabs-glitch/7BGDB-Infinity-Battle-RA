@@ -6,7 +6,7 @@
 - durante giro físico detectado pelo giroscópio (MOVIMENTO e gyro ≥ 0,20 rad/s), amplia a janela de estabilidade da recuperação para 0,75 m e 55°;
 - essa tolerância ampliada serve somente para reconhecer uma nova baseline estável e iniciar outro segmento: o salto nunca é contado como deslocamento do jogador;
 - fora de giros, mantém a recuperação em 0,45 m e 35°;
-- mantém o filtro IMU apenas diagnóstico, sem modificar poses aceitas por movimento normal;
+- usa o giroscópio somente para identificar giro ativo e ampliar a janela de estabilidade da recuperação; não usa essa leitura para inventar deslocamento nem para aceitar o salto como movimento;
 - aumenta os quatro botões de cópia para 56 dp de altura e texto de 12 sp, mantendo duas fileiras.
 
 ## O que observar
