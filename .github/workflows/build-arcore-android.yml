@@ -1,5 +1,7 @@
 name: Build ENERGY OPS ARCore Android
 
+# 0.10.9 includes lifecycle-aware tracking-loss diagnostics.
+
 on:
   workflow_dispatch:
   push:
