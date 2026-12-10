@@ -101,8 +101,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val maximumPlausibleSpeedMetersPerSecond = 2.5
     private val minimumJumpAllowanceMeters = 0.08
     private val recoveryStableFramesRequired = 5
-    private val recoveryPositionToleranceMeters = 0.12
-    private val recoveryRotationToleranceDegrees = 12.0
+    private val recoveryPositionToleranceMeters = 0.25
+    private val recoveryRotationToleranceDegrees = 20.0
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
