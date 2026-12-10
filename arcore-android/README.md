@@ -1,34 +1,23 @@
-# ENERGY OPS ARCore 0.10.11
+# ENERGY OPS ARCore 0.10.12
 
-## Versão 0.10.11 — ajuste amplo de pose e diagnóstico compacto
+## Versão 0.10.12 — recuperação durante giros e controles maiores
 
-- mantém foco AUTO, câmera 1280x720, textura 1920x1080, captura BLOCKING e 30 FPS;
-- aumenta de forma deliberada o limite de deslocamento plausível de 2,5 para 5,0 m/s;
-- aumenta a tolerância mínima por frame para 0,04 m e acrescenta margem de 0,02 m ao cálculo;
-- reduz a recuperação de 5 para 3 frames estáveis;
-- amplia a tolerância de recuperação de 0,25 para 0,45 m e de 20° para 35°;
-- reduz o limiar de caminho aceito de 0,02 para 0,01 m;
-- não muda a regra fundamental: quando o ARCore informa PAUSED/STOPPED, não inventamos movimento nem aceitamos pose como tracking;
-- reduz a fonte do painel para 7,5sp, diminui margens e espaçamento vertical e encurta rótulos para caber mais diagnóstico na tela;
-- IMU permanece exclusivamente diagnóstica e não altera aceitação, rejeição ou filtragem de poses.
+- preserva as regulagens amplas de pose da 0.10.11;
+- durante giro físico detectado pelo giroscópio (MOVIMENTO e gyro ≥ 0,20 rad/s), amplia a janela de estabilidade da recuperação para 0,75 m e 55°;
+- essa tolerância ampliada serve somente para reconhecer uma nova baseline estável e iniciar outro segmento: o salto nunca é contado como deslocamento do jogador;
+- fora de giros, mantém a recuperação em 0,45 m e 35°;
+- mantém o filtro IMU apenas diagnóstico, sem modificar poses aceitas por movimento normal;
+- aumenta os quatro botões de cópia para 56 dp de altura e texto de 12 sp, mantendo duas fileiras.
 
 ## O que observar
 
-Esta é uma regulagem ampla de teste, não um ajuste fino. Compare principalmente:
-- **SALTOS REJEITADOS** e **RELOCALIZAÇÕES**: devem mostrar se o limite anterior estava rejeitando movimento plausível demais;
-- **TRACK/SEM** e **PERDA ATIVA**: mostram se o ARCore continua interrompendo o rastreamento;
-- **POSES INVÁLIDAS** e **MAIOR DELTA BRUTO**: ajudam a identificar saltos realmente anormais;
-- **EP PERDA** e **EP/IMU**: verificam a contagem lógica de episódios e o estado dos sensores no início.
-
-Se surgirem deslocamentos artificiais ou relocalizações excessivas, reduziremos os limites em seguida. Não mude iluminação, resolução ou foco durante a comparação.
-
-## Teste
-
-Faça três sessões independentes, fechando e abrindo novamente o aplicativo antes de cada uma:
-1. Celular apoiado e imóvel, câmera apontada para uma parede com detalhes, por 60 segundos.
+Compare os mesmos três testes independentes:
+1. Celular apoiado e imóvel por 60 segundos.
 2. Caminhada lenta em linha reta por 60 segundos.
 3. Giro lento de 360 graus, mantendo os pés no mesmo lugar, por 60 segundos.
 
-Evite alternar para outros aplicativos durante cada teste. Envie o diagnóstico completo de cada etapa.
+No giro, observe **RELOCALIZAÇÃO GIRO**, **REJEITADOS**, **RELOCALIZAÇÕES**, **TRACK/SEM** e **PERDA ATIVA**. A recuperação ampliada não deve criar deslocamento artificial; ela apenas reinicia a referência após três poses estáveis. Compare também se parado e caminhando permanecem próximos dos resultados anteriores.
+
+Os botões **Copiar parado**, **Copiar caminhando** e **Copiar 360°** guardam cada retrato de diagnóstico. **Copiar os 3 juntos** reúne os três retratos salvos.
 
 Imagens e sensores são processados localmente.
