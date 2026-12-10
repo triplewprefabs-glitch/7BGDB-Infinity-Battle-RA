@@ -1,12 +1,20 @@
+# ENERGY OPS ARCore 0.10.1
+
+## Versão 0.10.1 — contagem de quadros reais da câmera
+
+- altera `Config.UpdateMode` para `BLOCKING`, que aguarda uma nova imagem até o limite interno do ARCore;
+- compara `Frame.timestamp` e processa cada imagem da câmera somente uma vez, mesmo quando `Session.update()` devolve novamente o último quadro;
+- o contador FRAMES e os contadores de tracking/falhas passam a refletir imagens únicas da câmera, não cada chamada de renderização;
+- FPS passa a ser calculado pelo intervalo entre timestamps de imagens novas;
+- mantém foco AUTO, configuração padrão de câmera, filtros de pose e proteção contra poses inválidas.
+
+**Importante:** os números de frames e interrupções desta versão não devem ser comparados diretamente com relatórios anteriores, pois os relatórios antigos podiam contar várias vezes a mesma imagem da câmera. Esta alteração corrige a medição; não promete, por si só, melhorar o tracking do ARCore.
+
 # ENERGY OPS ARCore 0.9.0
 
-## Mudança da versão 0.9.0 — seleção de câmera com maior resolução
+## Nota sobre a configuração da câmera
 
-Os diagnósticos 0.8 mostraram imagem de câmera 640x480, textura 1920x1080 e falhas predominantes `INSUFFICIENT_FEATURES`. A versão 0.9 consulta as configurações de câmera suportadas pelo aparelho e seleciona a maior resolução de imagem entre as configurações cuja faixa de FPS termina em 30 FPS. Se o aparelho não oferecer nenhuma configuração desse grupo, usa a maior resolução entre as configurações disponíveis.
-
-O diagnóstico exibe a configuração selecionada e até seis opções suportadas, com resolução e faixa de FPS. Mantém foco AUTO, filtros de pose, limites de salto e recuperação da 0.8. Não altera o protocolo multiplayer.
-
-**Objetivo do teste:** verificar se a maior resolução de imagem reduz perdas por falta de pontos visuais sem sacrificar a estabilidade de processamento. O FPS exibido pela interface é o FPS de renderização; a faixa de FPS da câmera é mostrada separadamente.
+O código atual consulta e exibe a configuração padrão escolhida pelo ARCore; ele ainda não força uma resolução CPU maior. A leitura `640x480` é a dimensão da imagem CPU, enquanto `1920x1080` é a textura GPU. São fluxos distintos. A seleção explícita de uma resolução maior será avaliada separadamente para não misturar variáveis neste teste.
 
 # ENERGY OPS · ARCore Android nativo
 
