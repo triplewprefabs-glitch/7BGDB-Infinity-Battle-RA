@@ -39,7 +39,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.6
+ * ENERGY OPS ARCore 0.10.8
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -126,6 +126,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var nearLimitRejectedCount = 0L
     private var maxNearLimitRejectedMeters = 0.0
     private var maxAllowedDeltaMeters = 0.0
+    private val pausedImuFrameCounts = linkedMapOf(
+        "MOVIMENTO" to 0L, "IMÓVEL" to 0L, "ESTABILIZANDO" to 0L, "INCONCLUSIVO" to 0L
+    )
     private val stationaryAccelThreshold = 0.18
     private val stationaryGyroThreshold = 0.045
     private val movingAccelThreshold = 0.45
@@ -516,6 +519,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
         } else {
             lostTrackingFrames++
+            if (tracking == TrackingState.PAUSED) {
+                val imuStateAtPause = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
+                val imuKey = if (pausedImuFrameCounts.containsKey(imuStateAtPause)) imuStateAtPause else "INCONCLUSIVO"
+                pausedImuFrameCounts[imuKey] = (pausedImuFrameCounts[imuKey] ?: 0L) + 1L
+            }
             currentLostStreak++
             if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
             lastFailureReason = camera.trackingFailureReason.toString()
@@ -556,6 +564,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             .filter { it.key != "NONE" && it.key != "OUTRA" }
             .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key ?: "SEM DADOS"
         val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val pausedImuSummary = pausedImuFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
         val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
@@ -579,7 +588,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.7\\n" +
+            "ENERGY OPS · ARCORE 0.10.8\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "POSE BRUTA ARCORE (m)\\nX: %s   Y: %s   Z: %s\\n" +
@@ -599,6 +608,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TRANSIÇÕES: %d · ÚLTIMA: %s\\n" +
                 "FALHAS/EPISÓDIOS: %s\\n" +
                 "FALHAS/FRAMES: %s\\n" +
+                "PAUSED/IMU: %s\\n" +
                 "CAUSA MAIS FREQUENTE: %s\\n" +
                 "%s\\n" +
                 "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
@@ -619,7 +629,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingFrames, lostTrackingFrames,
             currentLostStreak, maxLostStreak, lastLostDurationMs, maxLostDurationMs, lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
-            failureSummary, failureFrameSummary, dominantFailure, cameraConfigSummary,
+            failureSummary, failureFrameSummary, pausedImuSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
             nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
