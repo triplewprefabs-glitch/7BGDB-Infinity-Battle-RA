@@ -31,7 +31,7 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * ENERGY OPS ARCore 0.2
+ * ENERGY OPS ARCore 0.3
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -56,8 +56,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private var lastTrackingAt = 0L
     private var trackingFrames = 0L
     private var lostTrackingFrames = 0L
-    private var traveledMeters = 0.0
+    private var filteredPathMeters = 0.0
+    private var originPose: Pose? = null
     private var previousPose: Pose? = null
+    private var lastAcceptedPose: Pose? = null
+    private var currentLostStreak = 0L
+    private var maxLostStreak = 0L
+    private var lastFailureReason = "NONE"
+    private val movementThresholdMeters = 0.02
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
@@ -229,23 +235,40 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
 
         if (tracking == TrackingState.TRACKING) {
             trackingFrames++
+            currentLostStreak = 0L
             lastTrackingAt = now
+            if (originPose == null) originPose = pose
             val old = previousPose
             if (old != null) {
-                val a = old.translation
-                val dx = t[0] - a[0]
-                val dy = t[1] - a[1]
-                val dz = t[2] - a[2]
-                lastDeltaMeters = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).toDouble()
-                traveledMeters += lastDeltaMeters
+                lastDeltaMeters = distanceBetween(old, pose)
                 val oq = old.rotationQuaternion
                 val dot = abs(oq[0] * q[0] + oq[1] * q[1] + oq[2] * q[2] + oq[3] * q[3])
                 lastDeltaDegrees = Math.toDegrees(2.0 * acos(min(1.0, dot.toDouble())))
+            } else {
+                lastDeltaMeters = 0.0
+                lastDeltaDegrees = 0.0
+            }
+
+            val accepted = lastAcceptedPose
+            if (accepted == null) {
+                lastAcceptedPose = pose
+            } else {
+                val acceptedDelta = distanceBetween(accepted, pose)
+                if (acceptedDelta >= movementThresholdMeters) {
+                    filteredPathMeters += acceptedDelta
+                    lastAcceptedPose = pose
+                }
             }
             previousPose = pose
         } else {
             lostTrackingFrames++
+            currentLostStreak++
+            if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
+            lastFailureReason = camera.trackingFailureReason.toString()
             previousPose = null
+            lastAcceptedPose = null
+            lastDeltaMeters = 0.0
+            lastDeltaDegrees = 0.0
         }
 
         val trackingText = when (tracking) {
@@ -255,17 +278,22 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             else -> tracking.toString()
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
+        val origin = originPose
+        val netDisplacement = if (origin != null) distanceBetween(origin, pose) else 0.0
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.2\n" +
+            "ENERGY OPS · ARCORE 0.3\n" +
                 "ESTADO: %s\n" +
                 "FRAMES: %d · FPS: %.1f\n" +
                 "POSE LOCAL ARCORE (m)\nX: %.3f   Y: %.3f   Z: %.3f\n" +
                 "QUATERNION\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\n" +
                 "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\n" +
-                "DESLOCAMENTO ACUMULADO: %.2f m\n" +
+                "DESLOCAMENTO LÍQUIDO DESDE INÍCIO: %.3f m\n" +
+                "CAMINHO FILTRADO (passos >= 2 cm): %.3f m\n" +
                 "FRAMES TRACKING/SEM TRACKING: %d/%d\n" +
+                "PERDA ATUAL/MÁXIMA: %d/%d frames\n" +
+                "ÚLTIMA CAUSA PAUSED: %s\n" +
                 "IDADE DO ÚLTIMO TRACKING: %d ms\n\n" +
                 "TESTE 360°: gire lentamente e mantenha o marcador fora da câmera.\n" +
                 "As imagens são processadas localmente; nada é transmitido.",
@@ -273,8 +301,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             t[0], t[1], t[2],
             q[0], q[1], q[2], q[3],
             lastDeltaMeters, lastDeltaDegrees,
-            traveledMeters, trackingFrames, lostTrackingFrames, trackingAge
+            netDisplacement, filteredPathMeters,
+            trackingFrames, lostTrackingFrames,
+            currentLostStreak, maxLostStreak, lastFailureReason, trackingAge
         )
+    }
+
+    private fun distanceBetween(a: Pose, b: Pose): Double {
+        val at = a.translation
+        val bt = b.translation
+        val dx = bt[0] - at[0]
+        val dy = bt[1] - at[1]
+        val dz = bt[2] - at[2]
+        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).toDouble()
     }
 
     private fun drawCameraBackground(frame: com.google.ar.core.Frame) {
