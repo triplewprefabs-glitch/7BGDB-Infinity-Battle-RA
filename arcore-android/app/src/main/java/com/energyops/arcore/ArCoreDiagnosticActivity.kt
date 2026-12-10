@@ -39,7 +39,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.4
+ * ENERGY OPS ARCore 0.10.5
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -50,7 +50,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.4\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.5\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -123,6 +123,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var stationarySuppressedFrames = 0L
     private var stationarySuppressedMeters = 0.0
     private var extremeDeltaCount = 0L
+    private var nearLimitRejectedCount = 0L
+    private var maxNearLimitRejectedMeters = 0.0
+    private var maxAllowedDeltaMeters = 0.0
     private val stationaryAccelThreshold = 0.18
     private val stationaryGyroThreshold = 0.045
     private val movingAccelThreshold = 0.45
@@ -192,7 +195,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
                 val preferredConfig = supportedConfigs.firstOrNull {
-                    it.imageSize.width == 1920 && it.imageSize.height == 1080
+                    it.imageSize.width == 1280 && it.imageSize.height == 720
                 } ?: supportedConfigs.firstOrNull()
                 if (preferredConfig != null) {
                     session.cameraConfig = preferredConfig
@@ -212,7 +215,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nSELEÇÃO: 1920x1080 preferida · OPÇÕES 30FPS (%d): %s",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco FIXED\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
                     fpsRange.lower, fpsRange.upper, supportedConfigs.size, optionsSummary
                 )
@@ -439,8 +442,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.008
                     )
 
+                    if (allowedDelta.isFinite() && allowedDelta > maxAllowedDeltaMeters) maxAllowedDeltaMeters = allowedDelta
                     if (delta.isFinite() && delta > 5.0) extremeDeltaCount++
                     if (!delta.isFinite() || delta > allowedDelta) {
+                        if (delta.isFinite() && delta > allowedDelta && delta <= allowedDelta * 1.5) {
+                            nearLimitRejectedCount++
+                            if (delta > maxNearLimitRejectedMeters) maxNearLimitRejectedMeters = delta
+                        }
                         rejectedJumpCount++
                         val candidate = recoveryCandidatePose
                         if (candidate != null &&
@@ -571,7 +579,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.4\\n" +
+            "ENERGY OPS · ARCORE 0.10.5\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "POSE BRUTA ARCORE (m)\\nX: %s   Y: %s   Z: %s\\n" +
@@ -594,7 +602,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "CAUSA MAIS FREQUENTE: %s\\n" +
                 "%s\\n" +
                 "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
-                "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n\\n" +
+                "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
+                "REJEIÇÕES PRÓXIMAS DO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
                 "Imagens processadas localmente; nada é transmitido.",
             trackingText, frameCount, fps,
@@ -612,7 +621,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failureFrameSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
-            stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount
+            stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
+            nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
         )
     }
 
