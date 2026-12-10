@@ -3,6 +3,8 @@ package com.energyops.arcore
 import android.app.Activity
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -14,7 +16,10 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.Surface
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
 import com.google.ar.core.CameraConfig
@@ -46,6 +51,7 @@ import kotlin.math.max
 class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var statusView: TextView
+    private val testSnapshots = linkedMapOf<String, String>()
 
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
@@ -186,6 +192,40 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
+        ))
+
+        // Quatro controles compactos: cada teste salva e copia seu retrato
+        // diagnóstico; o quarto reúne os três retratos salvos.
+        val copyPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(5, 3, 5, 5)
+            setBackgroundColor(0xCC08111D.toInt())
+        }
+        val firstRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addCopyButton(row: LinearLayout, label: String, weight: Float = 1f, action: () -> Unit) {
+            val button = Button(this).apply {
+                text = label
+                textSize = 10f
+                isAllCaps = false
+                setPadding(2, 0, 2, 0)
+                minHeight = 38
+                setOnClickListener { action() }
+            }
+            row.addView(button, LinearLayout.LayoutParams(0, 40, weight).apply {
+                setMargins(2, 1, 2, 1)
+            })
+        }
+        addCopyButton(firstRow, "Copiar parado") { saveAndCopyTest("PARADO") }
+        addCopyButton(firstRow, "Copiar caminhando") { saveAndCopyTest("CAMINHANDO") }
+        addCopyButton(secondRow, "Copiar 360°") { saveAndCopyTest("GIRO 360°") }
+        addCopyButton(secondRow, "Copiar os 3 juntos") { copyAllTests() }
+        copyPanel.addView(firstRow)
+        copyPanel.addView(secondRow)
+        root.addView(copyPanel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
         ))
         setContentView(root)
     }
@@ -821,6 +861,36 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
             .apply { put(values); position(0) }
+
+    private fun saveAndCopyTest(testName: String) {
+        val snapshot = status.get().trim()
+        if (snapshot.isBlank()) {
+            Toast.makeText(this, "Ainda não há diagnóstico para copiar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        testSnapshots[testName] = snapshot
+        copyToClipboard("ENERGY OPS — TESTE $testName", "ENERGY OPS — TESTE $testName\\n\\n$snapshot")
+        Toast.makeText(this, "Teste $testName salvo e copiado.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyAllTests() {
+        val order = listOf("PARADO", "CAMINHANDO", "GIRO 360°")
+        val missing = order.filterNot { testSnapshots.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            Toast.makeText(this, "Antes, copie: ${missing.joinToString(", ")}", Toast.LENGTH_LONG).show()
+            return
+        }
+        val combined = order.joinToString("\\n\\n==============================\\n\\n") { name ->
+            "ENERGY OPS — TESTE $name\\n\\n${testSnapshots[name]}"
+        }
+        copyToClipboard("ENERGY OPS — 3 TESTES", combined)
+        Toast.makeText(this, "Os 3 testes foram copiados juntos.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyToClipboard(label: String, content: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, content))
+    }
 
     private fun setStatus(message: String) {
         status.set(message)
