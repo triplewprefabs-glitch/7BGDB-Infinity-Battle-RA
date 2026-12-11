@@ -643,7 +643,6 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             relocalizationCount++
                             acceptedPoseFramesInWindow++
                             acceptedPoseFramesTotal++
-                            acceptedPoseFramesTotal++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
                             lastPoseEvent = if (rotatingRecovery)
