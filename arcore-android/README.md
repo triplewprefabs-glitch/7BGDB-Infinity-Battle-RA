@@ -1,23 +1,22 @@
-# ENERGY OPS ARCore 0.10.12
+# ENERGY OPS ARCore 0.10.13
 
-## Versão 0.10.12 — recuperação durante giros e controles maiores
+## Versão 0.10.13 — diagnóstico de luminosidade da câmera
 
-- preserva as regulagens amplas de pose da 0.10.11;
-- durante giro físico detectado pelo giroscópio (MOVIMENTO e gyro ≥ 0,20 rad/s), amplia a janela de estabilidade da recuperação para 0,75 m e 55°;
-- essa tolerância ampliada serve somente para reconhecer uma nova baseline estável e iniciar outro segmento: o salto nunca é contado como deslocamento do jogador;
-- fora de giros, mantém a recuperação em 0,45 m e 35°;
-- usa o giroscópio somente para identificar giro ativo e ampliar a janela de estabilidade da recuperação; não usa essa leitura para inventar deslocamento nem para aceitar o salto como movimento;
-- aumenta os quatro botões de cópia para 56 dp de altura e texto de 12 sp, mantendo duas fileiras.
+- mantém os limites de movimento e a recuperação da versão 0.10.12, sem afrouxá-los novamente;
+- mede a luminância do canal Y da imagem da câmera a cada 500 ms, amostrando uma grade pequena de 12×8 pontos;
+- exibe média, mínimo/máximo e percentual de pontos escuros, além da quantidade de amostras indisponíveis;
+- a leitura é somente diagnóstica: não altera exposição, foco, imagem da câmera nem decisões de tracking;
+- fecha cada imagem adquirida e não transmite imagens ou dados.
 
-## O que observar
+## Como testar
 
-Compare os mesmos três testes independentes:
-1. Celular apoiado e imóvel por 60 segundos.
-2. Caminhada lenta em linha reta por 60 segundos.
-3. Giro lento de 360 graus, mantendo os pés no mesmo lugar, por 60 segundos.
+Faça os três testes na mesma sessão, sem colocar o aplicativo em segundo plano:
+1. Celular imóvel por 30 segundos.
+2. Caminhada lenta por 30 segundos.
+3. Giro de 360° lento por 30 segundos.
 
-No giro, observe **RELOCALIZAÇÃO GIRO**, **REJEITADOS**, **RELOCALIZAÇÕES**, **TRACK/SEM** e **PERDA ATIVA**. A recuperação ampliada não deve criar deslocamento artificial; ela apenas reinicia a referência após três poses estáveis. Compare também se parado e caminhando permanecem próximos dos resultados anteriores.
+Copie cada diagnóstico imediatamente ao terminar sua etapa. Compare **TRACK/SEM**, **FALHA/FR**, **RELOCALIZAÇÕES**, **PERDA ATIVA** e agora **LUZ CÂMERA Y**.
 
-Os botões **Copiar parado**, **Copiar caminhando** e **Copiar 360°** guardam cada retrato de diagnóstico. **Copiar os 3 juntos** reúne os três retratos salvos.
+A luminância Y é uma amostra relativa da imagem da câmera, não um luxímetro nem um limite oficial do ARCore. Valores baixos e percentual alto de pontos escuros podem apoiar a hipótese de pouca luz; a interpretação deve considerar o ambiente e a imagem real.
 
-Imagens e sensores são processados localmente.
+Os quatro botões de cópia permanecem disponíveis. Imagens e sensores são processados localmente.
