@@ -875,7 +875,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val duration = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         totalTrackingRunMs += duration
         if (duration > maxTrackingRunMs) maxTrackingRunMs = duration
-        currentTrackingRunMs = duration
+        currentTrackingRunMs = 0L
         trackingRunStartedAtNanos = 0L
     }
 
@@ -884,7 +884,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val duration = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         totalPausedRunMs += duration
         if (duration > maxPausedRunMs) maxPausedRunMs = duration
-        currentPausedRunMs = duration
+        currentPausedRunMs = 0L
         when {
             duration <= 100L -> pausedUnder100Ms++
             duration <= 300L -> paused100To300Ms++
