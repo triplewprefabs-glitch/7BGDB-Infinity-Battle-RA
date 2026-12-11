@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.15 measures camera, TRACKING and accepted-pose rates in one-second windows.
+# 0.10.16 measures camera, TRACKING and accepted-pose rates in one-second windows.
 
 on:
   workflow_dispatch:
