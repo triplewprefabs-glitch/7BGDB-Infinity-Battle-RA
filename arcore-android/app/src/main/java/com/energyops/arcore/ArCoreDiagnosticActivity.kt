@@ -2,7 +2,10 @@ package com.energyops.arcore
 
 import android.app.Activity
 import android.Manifest
+import android.media.Image
 import android.content.pm.PackageManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -14,9 +17,14 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.Surface
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Pose
@@ -26,6 +34,7 @@ import com.google.ar.core.exceptions.UnavailableException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
@@ -36,18 +45,19 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.8
+ * ENERGY OPS ARCore 0.10.17
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
 class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var statusView: TextView
+    private val testSnapshots = linkedMapOf<String, String>()
 
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.9\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.17\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -67,11 +77,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var trackingSegmentCount = 0L
     private var trackingInterruptionCount = 0L
     private var maxLostDurationMs = 0L
+    private var totalActiveLostDurationMs = 0L
+    private var appPausedStartedAtNanos = 0L
+    private var lastAppPausedDurationMs = 0L
+    private var maxAppPausedDurationMs = 0L
+    private var totalAppPausedDurationMs = 0L
     private var recoveryCandidatePose: Pose? = null
     private var recoveryCandidateFrames = 0
     private var relocalizationCount = 0L
     private var invalidPoseCount = 0L
     private var lostStartedAtNanos = 0L
+    // Keeps one logical loss episode open across Android app pauses/resumes.
+    private var lossEpisodeOpen = false
     private var lastLostDurationMs = 0L
     private var lastTrackingFrameNanos = 0L
     private var trustedNetX = 0.0
@@ -90,21 +107,69 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraConfigSummary = "CÂMERA: aguardando configuração"
     private val failureFrameCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
-        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L,
+        "NONE" to 0L, "OUTRA" to 0L
     )
     private val failureEpisodeCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
-        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
     )
-    private val movementThresholdMeters = 0.02
-    private val maximumPlausibleSpeedMetersPerSecond = 2.5
-    private val minimumJumpAllowanceMeters = 0.08
-    private val recoveryStableFramesRequired = 5
-    private val recoveryPositionToleranceMeters = 0.12
-    private val recoveryRotationToleranceDegrees = 12.0
+    private val movementThresholdMeters = 0.01
+    private val maximumPlausibleSpeedMetersPerSecond = 5.0
+    private val minimumJumpAllowanceMeters = 0.04
+    private val recoveryStableFramesRequired = 3
+    private val recoveryPositionToleranceMeters = 0.45
+    private val recoveryRotationToleranceDegrees = 35.0
+    // During fast physical rotation, permit a wider stable-baseline window.
+    // This only creates a new segment; it never counts the jump as movement.
+    private val rotationRecoveryPositionToleranceMeters = 0.75
+    private val rotationRecoveryAngleToleranceDegrees = 55.0
+    private val rotationRecoveryGyroThreshold = 0.20
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
-    private var fps = 0.0
+    // Rolling one-second rates: camera frames, TRACKING frames and accepted poses.
+    private var fpsWindowStartNanos = 0L
+    private var cameraFramesInWindow = 0L
+    private var trackingFramesInWindow = 0L
+    private var acceptedPoseFramesInWindow = 0L
+    private var measuredCameraFps = 0.0
+    private var measuredTrackingFps = 0.0
+    private var measuredAcceptedPoseFps = 0.0
+    // Lifetime averages from the first unique camera frame in this app session.
+    private var firstFrameAtNanos = 0L
+    // Accumulate only intervals between unique camera frames; reset the anchor on app pause.
+    private var activeFrameElapsedNanos = 0L
+    private var lastActiveFrameAtNanos = 0L
+    private var acceptedPoseFramesTotal = 0L
+    private var snapshotBaselineAtNanos = 0L
+    private var snapshotBaselineActiveElapsedNanos = 0L
+    private var snapshotBaselineFrames = 0L
+    private var snapshotBaselineTrackingFrames = 0L
+    private var snapshotBaselineAcceptedFrames = 0L
+    private var snapshotBaselineAppPausedMs = 0L
+    // Continuous TRACKING runs and non-TRACKING interruptions, excluding app background time.
+    private var trackingRunStartedAtNanos = 0L
+    private var currentTrackingRunMs = 0L
+    private var totalTrackingRunMs = 0L
+    private var maxTrackingRunMs = 0L
+    private var trackingRunCount = 0L
+    private var pausedRunStartedAtNanos = 0L
+    private var currentPausedRunMs = 0L
+    private var totalPausedRunMs = 0L
+    private var maxPausedRunMs = 0L
+    private var pausedRunCount = 0L
+    private var pausedUnder100Ms = 0L
+    private var paused100To300Ms = 0L
+    private var paused300To1000Ms = 0L
+    private var pausedOver1000Ms = 0L
+    // Sparse Y-plane sampling diagnoses camera brightness without changing ARCore tracking.
+    private var lastLuminanceSampleNanos = 0L
+    private var cameraLumaMean = Double.NaN
+    private var cameraLumaMin = -1
+    private var cameraLumaMax = -1
+    private var cameraDarkPixelPercent = Double.NaN
+    private var cameraLumaSampleCount = 0L
+    private var cameraLumaUnavailableCount = 0L
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
@@ -119,6 +184,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var stationarySuppressedFrames = 0L
     private var stationarySuppressedMeters = 0.0
     private var extremeDeltaCount = 0L
+    private var nearLimitRejectedCount = 0L
+    private var maxNearLimitRejectedMeters = 0.0
+    private var maxAllowedDeltaMeters = 0.0
+    private val pausedImuFrameCounts = linkedMapOf(
+        "MOVIMENTO" to 0L, "IMÓVEL" to 0L, "ESTABILIZANDO" to 0L, "INCONCLUSIVO" to 0L
+    )
+    private val lossEpisodeSensorCounts = linkedMapOf(
+        "MOVIMENTO" to 0L, "IMÓVEL" to 0L, "ESTABILIZANDO" to 0L, "INCONCLUSIVO" to 0L
+    )
     private val stationaryAccelThreshold = 0.18
     private val stationaryGyroThreshold = 0.045
     private val movingAccelThreshold = 0.45
@@ -147,12 +221,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
         statusView = TextView(this).apply {
             text = status.get()
-            textSize = 13f
+            textSize = 7.5f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundColor(0xD908111D.toInt())
-            setPadding(18, 18, 18, 18)
+            setPadding(7, 7, 7, 7)
             gravity = Gravity.TOP or Gravity.START
             typeface = android.graphics.Typeface.MONOSPACE
+            includeFontPadding = false
+            setLineSpacing(0f, 0.88f)
+            setHorizontallyScrolling(false)
         }
         val root = FrameLayout(this)
         root.addView(glView, FrameLayout.LayoutParams(
@@ -164,11 +241,52 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         ))
+
+        // Quatro controles compactos: cada teste salva e copia seu retrato
+        // diagnóstico; o quarto reúne os três retratos salvos.
+        val copyPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(5, 3, 5, 5)
+            setBackgroundColor(0xCC08111D.toInt())
+        }
+        val firstRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addCopyButton(row: LinearLayout, label: String, weight: Float = 1f, action: () -> Unit) {
+            val button = Button(this).apply {
+                text = label
+                textSize = 13f
+                isAllCaps = false
+                setPadding(dp(5), dp(3), dp(5), dp(3))
+                minHeight = dp(52)
+                setOnClickListener { action() }
+            }
+            row.addView(button, LinearLayout.LayoutParams(0, dp(56), weight).apply {
+                setMargins(2, 1, 2, 1)
+            })
+        }
+        addCopyButton(firstRow, "Copiar parado") { saveAndCopyTest("PARADO") }
+        addCopyButton(firstRow, "Copiar caminhando") { saveAndCopyTest("CAMINHANDO") }
+        addCopyButton(secondRow, "Copiar 360°") { saveAndCopyTest("GIRO 360°") }
+        addCopyButton(secondRow, "Copiar os 3 juntos") { copyAllTests() }
+        copyPanel.addView(firstRow)
+        copyPanel.addView(secondRow)
+        root.addView(copyPanel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ))
         setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
+        val resumeNow = android.os.SystemClock.elapsedRealtimeNanos()
+        if (appPausedStartedAtNanos > 0L) {
+            lastAppPausedDurationMs = ((resumeNow - appPausedStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+            totalAppPausedDurationMs += lastAppPausedDurationMs
+            if (lastAppPausedDurationMs > maxAppPausedDurationMs) maxAppPausedDurationMs = lastAppPausedDurationMs
+            appPausedStartedAtNanos = 0L
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
             setStatus("PERMISSÃO DA CÂMERA NECESSÁRIA\nAutorize para iniciar o ARCore.")
@@ -183,21 +301,34 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
             if (arSession == null) {
                 val session = Session(this)
+                val cameraFilter = CameraConfigFilter(session).apply {
+                    targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
+                }
+                val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
+                val preferredConfig = supportedConfigs.firstOrNull {
+                    it.imageSize.width == 1280 && it.imageSize.height == 720
+                } ?: supportedConfigs.firstOrNull()
+                if (preferredConfig != null) {
+                    session.cameraConfig = preferredConfig
+                }
                 val config = Config(session)
-                config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                config.updateMode = Config.UpdateMode.BLOCKING
+                config.focusMode = Config.FocusMode.AUTO
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
-                config.focusMode = Config.FocusMode.AUTO
                 session.configure(config)
                 val selected = session.cameraConfig
                 val image = selected.imageSize
                 val texture = selected.textureSize
                 val fpsRange = selected.fpsRange
+                val optionsSummary = supportedConfigs.take(6).joinToString(",") { option ->
+                    "${option.imageSize.width}x${option.imageSize.height}/${option.textureSize.width}x${option.textureSize.height}"
+                }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco AUTO",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco CONFIGURADO (%s)\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
-                    fpsRange.lower, fpsRange.upper
+                    fpsRange.lower, fpsRange.upper, config.focusMode.name, supportedConfigs.size, optionsSummary
                 )
                 arSession = session
             }
@@ -229,10 +360,37 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     override fun onPause() {
+        val pauseNow = android.os.SystemClock.elapsedRealtimeNanos()
+        if (lostStartedAtNanos > 0L) {
+            finalizeActiveLostDuration(pauseNow)
+            lostStartedAtNanos = 0L
+        }
+        if (trackingRunStartedAtNanos > 0L) finalizeTrackingRun(pauseNow)
+        if (pausedRunStartedAtNanos > 0L) finalizePausedRun(pauseNow)
+        if (appPausedStartedAtNanos == 0L) appPausedStartedAtNanos = pauseNow
+        previousPose = null
+        recoveryCandidatePose = null
+        recoveryCandidateFrames = 0
+        lastTrackingFrameNanos = 0L
+        currentLostStreak = 0L
+        trustedNetX = 0.0
+        trustedNetY = 0.0
+        trustedNetZ = 0.0
+        filteredPathMeters = 0.0
+        previousTrackingState = "APP_PAUSADO"
+        // Do not count time while Android has the app in the background.
+        lastActiveFrameAtNanos = 0L
         sensorManager.unregisterListener(this)
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
+    }
+
+    private fun finalizeActiveLostDuration(nowNanos: Long) {
+        if (lostStartedAtNanos <= 0L) return
+        lastLostDurationMs = ((nowNanos - lostStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        totalActiveLostDurationMs += lastLostDurationMs
+        if (lastLostDurationMs > maxLostDurationMs) maxLostDurationMs = lastLostDurationMs
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -337,18 +495,28 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
+            val cameraFrameTimestamp = frame.timestamp
+
+            // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
+            // when no new camera image is available. Count and diagnose each
+            // camera timestamp only once, not every GLSurfaceView render callback.
+            if (cameraFrameTimestamp <= 0L || cameraFrameTimestamp == lastFrameNanos) return
+
+            lastFrameNanos = cameraFrameTimestamp
             frameCount++
-
-            val nowNanos = System.nanoTime()
-            if (lastFrameNanos > 0L) {
-                val interval = (nowNanos - lastFrameNanos) / 1_000_000.0
-                if (interval > 0.0) fps = 1000.0 / interval
+            val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            if (firstFrameAtNanos == 0L) firstFrameAtNanos = frameNowNanos
+            if (lastActiveFrameAtNanos > 0L && frameNowNanos > lastActiveFrameAtNanos) {
+                activeFrameElapsedNanos += frameNowNanos - lastActiveFrameAtNanos
             }
-            lastFrameNanos = nowNanos
+            lastActiveFrameAtNanos = frameNowNanos
+            cameraFramesInWindow++
 
-            val message = buildDiagnostics(camera, frame.timestamp)
             val now = System.currentTimeMillis()
-            if (now - lastUiUpdate >= 250L) {
+            val refreshDiagnosticsText = now - lastUiUpdate >= 250L
+            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame, refreshDiagnosticsText)
+            updateMeasuredFrameRates(android.os.SystemClock.elapsedRealtimeNanos())
+            if (refreshDiagnosticsText) {
                 lastUiUpdate = now
                 status.set(message)
                 runOnUiThread { if (!isFinishing) statusView.text = status.get() }
@@ -358,10 +526,36 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun buildDiagnostics(camera: Camera, frameTimestampNanos: Long): String {
+    private fun updateMeasuredFrameRates(nowNanos: Long) {
+        if (fpsWindowStartNanos == 0L) {
+            fpsWindowStartNanos = nowNanos
+            return
+        }
+        val elapsedNanos = nowNanos - fpsWindowStartNanos
+        if (elapsedNanos < 1_000_000_000L) return
+
+        val seconds = elapsedNanos / 1_000_000_000.0
+        measuredCameraFps = cameraFramesInWindow / seconds
+        measuredTrackingFps = trackingFramesInWindow / seconds
+        measuredAcceptedPoseFps = acceptedPoseFramesInWindow / seconds
+
+        cameraFramesInWindow = 0L
+        trackingFramesInWindow = 0L
+        acceptedPoseFramesInWindow = 0L
+        fpsWindowStartNanos = nowNanos
+    }
+
+    private fun buildDiagnostics(
+        camera: Camera,
+        frameTimestampNanos: Long,
+        frame: com.google.ar.core.Frame,
+        refreshText: Boolean
+    ): String {
+        updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
         val trackingName = tracking.toString()
+        updateTrackingRunMetrics(tracking, android.os.SystemClock.elapsedRealtimeNanos())
         val trackingStateChanged = trackingName != previousTrackingState
         if (trackingStateChanged) {
             trackingTransitionCount++
@@ -374,14 +568,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         if (tracking == TrackingState.TRACKING) {
             trackingFrames++
+            trackingFramesInWindow++
             if (lostStartedAtNanos > 0L) {
-                lastLostDurationMs = ((android.os.SystemClock.elapsedRealtimeNanos() - lostStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
-                if (lastLostDurationMs > maxLostDurationMs) maxLostDurationMs = lastLostDurationMs
+                finalizeActiveLostDuration(android.os.SystemClock.elapsedRealtimeNanos())
                 lostStartedAtNanos = 0L
             }
             currentLostStreak = 0L
             lastTrackingAt = now
             activeFailureReason = "NONE"
+            lossEpisodeOpen = false
 
             if (!isValidPose(pose)) {
                 invalidPoseCount++
@@ -399,6 +594,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     lastTrackingFrameNanos = frameTimestampNanos
                     lastDeltaMeters = 0.0
                     lastDeltaDegrees = 0.0
+                    acceptedPoseFramesInWindow++
+                    acceptedPoseFramesTotal++
                     lastPoseEvent = "NOVA BASELINE TRACKING"
                 } else {
                     val delta = distanceBetween(old, pose)
@@ -412,17 +609,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         1.0 / 60.0
                     }
                     val allowedDelta = max(
-                        0.015,
-                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.008
+                        minimumJumpAllowanceMeters,
+                        min(elapsedSeconds, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.02
                     )
 
+                    if (allowedDelta.isFinite() && allowedDelta > maxAllowedDeltaMeters) maxAllowedDeltaMeters = allowedDelta
                     if (delta.isFinite() && delta > 5.0) extremeDeltaCount++
                     if (!delta.isFinite() || delta > allowedDelta) {
+                        if (delta.isFinite() && delta > allowedDelta && delta <= allowedDelta * 1.5) {
+                            nearLimitRejectedCount++
+                            if (delta > maxNearLimitRejectedMeters) maxNearLimitRejectedMeters = delta
+                        }
                         rejectedJumpCount++
                         val candidate = recoveryCandidatePose
+                        val recoveryImu = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+                        val rotatingRecovery = recoveryImu.first == "MOVIMENTO" &&
+                            recoveryImu.third.isFinite() &&
+                            recoveryImu.third >= rotationRecoveryGyroThreshold
+                        val positionTolerance = if (rotatingRecovery)
+                            rotationRecoveryPositionToleranceMeters else recoveryPositionToleranceMeters
+                        val angleTolerance = if (rotatingRecovery)
+                            rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
                         if (candidate != null &&
-                            distanceBetween(candidate, pose) <= recoveryPositionToleranceMeters &&
-                            rotationDeltaDegrees(candidate, pose) <= recoveryRotationToleranceDegrees
+                            distanceBetween(candidate, pose) <= positionTolerance &&
+                            rotationDeltaDegrees(candidate, pose) <= angleTolerance
                         ) {
                             recoveryCandidateFrames++
                         } else {
@@ -441,9 +651,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             trustedNetZ = 0.0
                             filteredPathMeters = 0.0
                             relocalizationCount++
+                            acceptedPoseFramesInWindow++
+                            acceptedPoseFramesTotal++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
-                            lastPoseEvent = "RELOCALIZAÇÃO CONTROLADA · NOVO SEGMENTO"
+                            lastPoseEvent = if (rotatingRecovery)
+                                "RELOCALIZAÇÃO GIRO · NOVO SEGMENTO"
+                            else "RELOCALIZAÇÃO CONTROLADA · NOVO SEGMENTO"
                         } else {
                             // Crucial: do not replace the last trusted pose with a rejected jump.
                             lastPoseEvent = String.format(
@@ -452,10 +666,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                                 delta, recoveryCandidateFrames, recoveryStableFramesRequired
                             )
                         }
-                    } else if (sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first == "IMÓVEL") {
-                        // Keep the pose baseline current, but do not count visual-inertial drift as player movement.
+                    } else if (sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first == "IMÓVEL" &&
+                        delta < 0.008 && lastDeltaDegrees < 0.35) {
+                        // Suppress only sub-centimeter, near-zero-rotation drift. IMU quietness alone
+                        // must never erase real translation: constant-speed walking can have low acceleration.
                         stationarySuppressedFrames++
                         stationarySuppressedMeters += delta
+                        acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
@@ -472,6 +690,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         trustedNetY += dy
                         trustedNetZ += dz
                         if (delta >= movementThresholdMeters) filteredPathMeters += delta
+                        acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
@@ -483,16 +703,31 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
         } else {
             lostTrackingFrames++
+            if (tracking == TrackingState.PAUSED) {
+                val imuStateAtPause = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
+                val imuKey = if (pausedImuFrameCounts.containsKey(imuStateAtPause)) imuStateAtPause else "INCONCLUSIVO"
+                pausedImuFrameCounts[imuKey] = (pausedImuFrameCounts[imuKey] ?: 0L) + 1L
+            }
             currentLostStreak++
             if (currentLostStreak > maxLostStreak) maxLostStreak = currentLostStreak
             lastFailureReason = camera.trackingFailureReason.toString()
             val reasonKey = if (failureFrameCounts.containsKey(lastFailureReason)) lastFailureReason else "OUTRA"
             failureFrameCounts[reasonKey] = (failureFrameCounts[reasonKey] ?: 0L) + 1L
-            if (trackingName == "PAUSED" && (activeFailureReason != reasonKey || trackingStateChanged)) {
-                failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
+            if (lostStartedAtNanos == 0L) {
+                // Count the ARCore reason once, at the start of the logical loss episode.
+                // A reason change during the same PAUSED interval is not a new episode.
+                if (!lossEpisodeOpen) {
+                    if (tracking == TrackingState.PAUSED) {
+                        failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
+                    }
+                    val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
+                    val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
+                    lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
+                    lossEpisodeOpen = true
+                }
+                lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             }
             activeFailureReason = reasonKey
-            if (lostStartedAtNanos == 0L) lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             if (previousPose != null) {
                 trackingInterruptionCount++
                 // Never combine movement measured before and after an ARCore tracking interruption.
@@ -511,6 +746,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastPoseEvent = "SEM TRACKING · AGUARDANDO NOVA BASELINE"
         }
 
+        // Pose validation, counters and recovery remain per camera frame.
+        // Expensive text formatting is limited to the 4 Hz display refresh.
+        if (!refreshText) return status.get()
+
         val trackingText = when (tracking) {
             TrackingState.TRACKING -> "TRACKING · pose atualizada"
             TrackingState.PAUSED -> "PAUSED · ${camera.trackingFailureReason}"
@@ -519,10 +758,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
         val failureSummary = failureEpisodeCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
-        val dominantFailure = failureEpisodeCounts.entries
+        val dominantExplicitFailure = failureEpisodeCounts.entries
             .filter { it.key != "NONE" && it.key != "OUTRA" }
-            .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key ?: "SEM DADOS"
+            .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key
+        val dominantFailure = dominantExplicitFailure ?: if ((failureEpisodeCounts["NONE"] ?: 0L) > 0L)
+            "NONE · ARCORE SEM CAUSA EXPLÍCITA" else "SEM DADOS"
         val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val pausedImuSummary = pausedImuFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val lossEpisodeSensorSummary = lossEpisodeSensorCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val totalLossEpisodes = lossEpisodeSensorCounts.values.sum()
         val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
         val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
@@ -531,6 +775,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (newest > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - newest) / 1_000_000L).coerceAtLeast(0L) else -1L
         }
         val netDisplacement = kotlin.math.sqrt(trustedNetX * trustedNetX + trustedNetY * trustedNetY + trustedNetZ * trustedNetZ)
+        val rawPoseAvailable = tracking == TrackingState.TRACKING && isValidPose(pose)
+        val rawX = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[0]) else "N/D"
+        val rawY = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[1]) else "N/D"
+        val rawZ = if (rawPoseAvailable) String.format(Locale.US, "%.3f", t[2]) else "N/D · TRACKING INDISPONÍVEL"
+        val rawQx = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[0]) else "N/D"
+        val rawQy = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[1]) else "N/D"
+        val rawQz = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[2]) else "N/D"
+        val rawQw = if (rawPoseAvailable) String.format(Locale.US, "%.4f", q[3]) else "N/D"
         val trustedT = lastTrustedPose?.translation
         val trustedX = trustedT?.get(0)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
         val trustedY = trustedT?.get(1)?.let { String.format(Locale.US, "%.3f", it) } ?: "N/D"
@@ -538,36 +790,57 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.9\\n" +
+            "ENERGY OPS · ARCORE 0.10.17\\n" +
                 "ESTADO: %s\\n" +
-                "FRAMES: %d · FPS: %.1f\\n" +
-                "POSE BRUTA ARCORE (m)\\nX: %.3f   Y: %.3f   Z: %.3f\\n" +
-                "ÚLTIMA POSE ACEITA (m)\\nX: %s   Y: %s   Z: %s\\n" +
-                "QUATERNION\\nX: %.4f   Y: %.4f   Z: %.4f   W: %.4f\\n" +
-                "DELTA ÚLTIMO FRAME: %.3f m · %.2f°\\n" +
-                "DESLOCAMENTO LÍQUIDO DO SEGMENTO: %.3f m\\n" +
-                "CAMINHO ACEITO DO SEGMENTO: %.3f m\\n" +
-                "SALTOS REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
-                "POSES INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
-                "RECUPERAÇÃO: %d/%d frames · EVENTO: %s\\n" +
-                "SEGMENTOS: %d · INTERRUPÇÕES: %d\\n" +
-                "FRAMES TRACKING/SEM TRACKING: %d/%d\\n" +
-                "PERDA ATUAL/MÁXIMA: %d/%d frames\\n" +
-                "ÚLTIMA/MÁXIMA DURAÇÃO SEM TRACKING: %d/%d ms · CAUSA: %s\\n" +
-                "IDADE DO ÚLTIMO TRACKING: %d ms\\n" +
-                "TRANSIÇÕES: %d · ÚLTIMA: %s\\n" +
-                "FALHAS/EPISÓDIOS: %s\\n" +
-                "FALHAS/FRAMES: %s\\n" +
-                "CAUSA MAIS FREQUENTE: %s\\n" +
+                "FRAMES: %d · FPS CAM: %.1f\\n" +
+                "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
+                "MÉDIA TOTAL CAM/TRACK/ACEITA: %.1f/%.1f/%.1f FPS\\n" +
+                "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
+                "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
+                "PAUSAS ms: <=100:%d · 101-300:%d · 301-1000:%d · >1000:%d\\n" +
+                "TEMPO ACUM. TRACK/PAUSA: %d/%d s\\n" +
+                "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
+                "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
+                "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
+                "DELTA: %.3f m · %.2f°\\n" +
+                "LÍQUIDO SEG.: %.3f m\\n" +
+                "CAMINHO SEG.: %.3f m\\n" +
+                "REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
+                "INVÁLIDAS: %d · MAIOR DELTA BRUTO: %.3f m\\n" +
+                "RECUP: %d/%d frames · EVENTO: %s\\n" +
+                "SEG: %d · INTERRUPÇÕES: %d\\n" +
+                "TRACK/SEM: %d/%d\\n" +
+                "PERDA FRAMES: %d/%d frames\\n" +
+                "PERDA ATIVA ms: %d/%d/%d ms\\n" +
+                "APP PAUSADO ms: %d/%d/%d ms\\n" +
+                "CAUSA: %s\\n" +
+                "IDADE TRACK: %d ms\\n" +
+                "TRANS: %d · ÚLTIMA: %s\\n" +
+                "FALHA/EP (1 POR PERDA): %s\\n" +
+                "FALHA/FR: %s\\n" +
+                "PAUSED/IMU: %s\\n" +
+                "EP PERDA: %d\\n" +
+                "EP/IMU: %s\\n" +
+                "CAUSA EXPLÍCITA TOP: %s\\n" +
                 "%s\\n" +
-                "SENSORES: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
-                "DERIVA SUPRIMIDA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n\\n" +
+                "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
+                "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
+                "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
+                "MÉDIA TOTAL desde início · pausas excluem app em segundo plano.\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
-                "Imagens processadas localmente; nada é transmitido.",
-            trackingText, frameCount, fps,
-            t[0], t[1], t[2],
+                "Câmera processada localmente.",
+            trackingText, frameCount, measuredCameraFps,
+            measuredTrackingFps, measuredAcceptedPoseFps,
+            cumulativeCameraFps(), cumulativeTrackingFps(), cumulativeAcceptedPoseFps(),
+            currentTrackingRunMs, maxTrackingRunMs, trackingRunCount,
+            currentPausedRunMs, maxPausedRunMs, pausedRunCount,
+            pausedUnder100Ms, paused100To300Ms, paused300To1000Ms, pausedOver1000Ms,
+            (totalTrackingRunMs + currentTrackingRunMs) / 1000L,
+            (totalPausedRunMs + currentPausedRunMs) / 1000L,
+            rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
-            q[0], q[1], q[2], q[3],
+            rawQx, rawQy, rawQz, rawQw,
             lastDeltaMeters, lastDeltaDegrees,
             netDisplacement, filteredPathMeters,
             rejectedJumpCount, relocalizationCount,
@@ -575,12 +848,142 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             recoveryCandidateFrames, recoveryStableFramesRequired, lastPoseEvent,
             trackingSegmentCount, trackingInterruptionCount,
             trackingFrames, lostTrackingFrames,
-            currentLostStreak, maxLostStreak, lastLostDurationMs, maxLostDurationMs, lastFailureReason, trackingAge,
+            currentLostStreak, maxLostStreak,
+            lastLostDurationMs, maxLostDurationMs, totalActiveLostDurationMs,
+            lastAppPausedDurationMs, maxAppPausedDurationMs, totalAppPausedDurationMs,
+            lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
-            failureSummary, failureFrameSummary, dominantFailure, cameraConfigSummary,
+            failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
-            stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount
+            if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
+            cameraLumaMin, cameraLumaMax,
+            if (cameraDarkPixelPercent.isFinite()) String.format(Locale.US, "%.1f", cameraDarkPixelPercent) else "N/D",
+            cameraLumaSampleCount, cameraLumaUnavailableCount,
+            stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
+            nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
         )
+    }
+
+    private fun updateTrackingRunMetrics(tracking: TrackingState, nowNanos: Long) {
+        if (tracking == TrackingState.TRACKING) {
+            if (pausedRunStartedAtNanos > 0L) finalizePausedRun(nowNanos)
+            if (trackingRunStartedAtNanos == 0L) {
+                trackingRunStartedAtNanos = nowNanos
+                trackingRunCount++
+            }
+            currentTrackingRunMs = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        } else {
+            if (trackingRunStartedAtNanos > 0L) finalizeTrackingRun(nowNanos)
+            if (pausedRunStartedAtNanos == 0L) {
+                pausedRunStartedAtNanos = nowNanos
+                pausedRunCount++
+            }
+            currentPausedRunMs = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        }
+    }
+
+    private fun finalizeTrackingRun(nowNanos: Long) {
+        if (trackingRunStartedAtNanos <= 0L) return
+        val duration = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        totalTrackingRunMs += duration
+        if (duration > maxTrackingRunMs) maxTrackingRunMs = duration
+        currentTrackingRunMs = 0L
+        trackingRunStartedAtNanos = 0L
+    }
+
+    private fun finalizePausedRun(nowNanos: Long) {
+        if (pausedRunStartedAtNanos <= 0L) return
+        val duration = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        totalPausedRunMs += duration
+        if (duration > maxPausedRunMs) maxPausedRunMs = duration
+        currentPausedRunMs = 0L
+        when {
+            duration <= 100L -> pausedUnder100Ms++
+            duration <= 300L -> paused100To300Ms++
+            duration <= 1000L -> paused300To1000Ms++
+            else -> pausedOver1000Ms++
+        }
+        pausedRunStartedAtNanos = 0L
+    }
+
+    private fun cumulativeCameraFps(): Double {
+        val elapsed = activeElapsedSeconds()
+        return if (elapsed > 0.0) frameCount / elapsed else 0.0
+    }
+
+    private fun cumulativeTrackingFps(): Double {
+        val elapsed = activeElapsedSeconds()
+        return if (elapsed > 0.0) trackingFrames / elapsed else 0.0
+    }
+
+    private fun cumulativeAcceptedPoseFps(): Double {
+        val elapsed = activeElapsedSeconds()
+        return if (elapsed > 0.0) acceptedPoseFramesTotal / elapsed else 0.0
+    }
+
+    private fun activeElapsedNanos(): Long {
+        if (firstFrameAtNanos <= 0L) return 0L
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val currentFrameInterval = if (lastActiveFrameAtNanos > 0L && now > lastActiveFrameAtNanos)
+            now - lastActiveFrameAtNanos else 0L
+        return activeFrameElapsedNanos + currentFrameInterval
+    }
+
+    private fun activeElapsedSeconds(): Double =
+        activeElapsedNanos().coerceAtLeast(1L) / 1_000_000_000.0
+
+    private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        if (lastLuminanceSampleNanos > 0L && now - lastLuminanceSampleNanos < 2_000_000_000L) return
+        lastLuminanceSampleNanos = now
+        var image: Image? = null
+        try {
+            image = frame.acquireCameraImage()
+            val plane = image.planes.firstOrNull() ?: return
+            val buffer = plane.buffer
+            val width = image.width
+            val height = image.height
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) {
+                cameraLumaUnavailableCount++
+                return
+            }
+            var sum = 0L
+            var minValue = 255
+            var maxValue = 0
+            var darkCount = 0
+            var samples = 0
+            // 6x4 points, sampled every 2 s; no image copy or color conversion.
+            for (gy in 0 until 4) {
+                val y = ((gy * (height - 1)) / 3).coerceAtLeast(0)
+                for (gx in 0 until 6) {
+                    val x = ((gx * (width - 1)) / 5).coerceAtLeast(0)
+                    val index = y * rowStride + x * pixelStride
+                    if (index < buffer.limit()) {
+                        val value = buffer.get(index).toInt() and 0xFF
+                        sum += value
+                        if (value < minValue) minValue = value
+                        if (value > maxValue) maxValue = value
+                        if (value < 45) darkCount++
+                        samples++
+                    }
+                }
+            }
+            if (samples > 0) {
+                cameraLumaMean = sum.toDouble() / samples
+                cameraLumaMin = minValue
+                cameraLumaMax = maxValue
+                cameraDarkPixelPercent = darkCount * 100.0 / samples
+                cameraLumaSampleCount++
+            } else {
+                cameraLumaUnavailableCount++
+            }
+        } catch (_: Exception) {
+            cameraLumaUnavailableCount++
+        } finally {
+            try { image?.close() } catch (_: Exception) {}
+        }
     }
 
     private fun isValidPose(pose: Pose): Boolean {
@@ -706,6 +1109,62 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
             .apply { put(values); position(0) }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun saveAndCopyTest(testName: String) {
+        val nowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val activeElapsedNow = activeElapsedNanos()
+        if (snapshotBaselineAtNanos == 0L) {
+            snapshotBaselineAtNanos = nowNanos
+            snapshotBaselineActiveElapsedNanos = 0L
+            snapshotBaselineFrames = 0L
+            snapshotBaselineTrackingFrames = 0L
+            snapshotBaselineAcceptedFrames = 0L
+        }
+        val elapsedNanos = (activeElapsedNow - snapshotBaselineActiveElapsedNanos).coerceAtLeast(1L)
+        val phaseFrames = frameCount - snapshotBaselineFrames
+        val phaseTracking = trackingFrames - snapshotBaselineTrackingFrames
+        val phaseAccepted = acceptedPoseFramesTotal - snapshotBaselineAcceptedFrames
+        val phaseSeconds = elapsedNanos / 1_000_000_000.0
+        val phaseSummary = String.format(Locale.US,
+            "MÉDIA DA ETAPA (%s): CAM %.1f · TRACK %.1f · ACEITA %.1f FPS · duração %.1fs\\n",
+            testName, phaseFrames / phaseSeconds, phaseTracking / phaseSeconds,
+            phaseAccepted / phaseSeconds, phaseSeconds)
+        val snapshot = (phaseSummary + status.get()).trim()
+        snapshotBaselineAtNanos = nowNanos
+        snapshotBaselineActiveElapsedNanos = activeElapsedNow
+        snapshotBaselineFrames = frameCount
+        snapshotBaselineTrackingFrames = trackingFrames
+        snapshotBaselineAcceptedFrames = acceptedPoseFramesTotal
+        snapshotBaselineAppPausedMs = totalAppPausedDurationMs
+        if (snapshot.isBlank()) {
+            Toast.makeText(this, "Ainda não há diagnóstico para copiar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        testSnapshots[testName] = snapshot
+        copyToClipboard("ENERGY OPS — TESTE $testName", "ENERGY OPS — TESTE $testName\\n\\n$snapshot")
+        Toast.makeText(this, "Teste $testName salvo e copiado.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyAllTests() {
+        val order = listOf("PARADO", "CAMINHANDO", "GIRO 360°")
+        val missing = order.filterNot { testSnapshots.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            Toast.makeText(this, "Antes, copie: ${missing.joinToString(", ")}", Toast.LENGTH_LONG).show()
+            return
+        }
+        val combined = order.joinToString("\\n\\n==============================\\n\\n") { name ->
+            "ENERGY OPS — TESTE $name\\n\\n${testSnapshots[name]}"
+        }
+        copyToClipboard("ENERGY OPS — 3 TESTES", combined)
+        Toast.makeText(this, "Os 3 testes foram copiados juntos.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyToClipboard(label: String, content: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, content))
+    }
 
     private fun setStatus(message: String) {
         status.set(message)
