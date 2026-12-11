@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.16
+ * ENERGY OPS ARCore 0.10.17
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.16\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.17\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -137,8 +137,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var measuredAcceptedPoseFps = 0.0
     // Lifetime averages from the first unique camera frame in this app session.
     private var firstFrameAtNanos = 0L
+    // Accumulate only intervals between unique camera frames; reset the anchor on app pause.
+    private var activeFrameElapsedNanos = 0L
+    private var lastActiveFrameAtNanos = 0L
     private var acceptedPoseFramesTotal = 0L
     private var snapshotBaselineAtNanos = 0L
+    private var snapshotBaselineActiveElapsedNanos = 0L
     private var snapshotBaselineFrames = 0L
     private var snapshotBaselineTrackingFrames = 0L
     private var snapshotBaselineAcceptedFrames = 0L
@@ -374,6 +378,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         trustedNetZ = 0.0
         filteredPathMeters = 0.0
         previousTrackingState = "APP_PAUSADO"
+        // Do not count time while Android has the app in the background.
+        lastActiveFrameAtNanos = 0L
         sensorManager.unregisterListener(this)
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
@@ -500,6 +506,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             frameCount++
             val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
             if (firstFrameAtNanos == 0L) firstFrameAtNanos = frameNowNanos
+            if (lastActiveFrameAtNanos > 0L && frameNowNanos > lastActiveFrameAtNanos) {
+                activeFrameElapsedNanos += frameNowNanos - lastActiveFrameAtNanos
+            }
+            lastActiveFrameAtNanos = frameNowNanos
             cameraFramesInWindow++
 
             val now = System.currentTimeMillis()
@@ -703,14 +713,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason = camera.trackingFailureReason.toString()
             val reasonKey = if (failureFrameCounts.containsKey(lastFailureReason)) lastFailureReason else "OUTRA"
             failureFrameCounts[reasonKey] = (failureFrameCounts[reasonKey] ?: 0L) + 1L
-            if (trackingName == "PAUSED" && (activeFailureReason != reasonKey || trackingStateChanged)) {
-                failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
-            }
-            activeFailureReason = reasonKey
             if (lostStartedAtNanos == 0L) {
-                // Duration is split at onPause/onResume, but the logical loss episode
-                // remains open so a background pause cannot count the same episode twice.
+                // Count the ARCore reason once, at the start of the logical loss episode.
+                // A reason change during the same PAUSED interval is not a new episode.
                 if (!lossEpisodeOpen) {
+                    if (tracking == TrackingState.PAUSED) {
+                        failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
+                    }
                     val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
                     val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
                     lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
@@ -718,6 +727,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
                 lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             }
+            activeFailureReason = reasonKey
             if (previousPose != null) {
                 trackingInterruptionCount++
                 // Never combine movement measured before and after an ARCore tracking interruption.
@@ -748,9 +758,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
         val failureSummary = failureEpisodeCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
-        val dominantFailure = failureEpisodeCounts.entries
+        val dominantExplicitFailure = failureEpisodeCounts.entries
             .filter { it.key != "NONE" && it.key != "OUTRA" }
-            .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key ?: "SEM DADOS"
+            .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key
+        val dominantFailure = dominantExplicitFailure ?: if ((failureEpisodeCounts["NONE"] ?: 0L) > 0L)
+            "NONE · ARCORE SEM CAUSA EXPLÍCITA" else "SEM DADOS"
         val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val pausedImuSummary = pausedImuFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val lossEpisodeSensorSummary = lossEpisodeSensorCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
@@ -778,7 +790,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.16\\n" +
+            "ENERGY OPS · ARCORE 0.10.17\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -804,12 +816,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "CAUSA: %s\\n" +
                 "IDADE TRACK: %d ms\\n" +
                 "TRANS: %d · ÚLTIMA: %s\\n" +
-                "FALHA/EP: %s\\n" +
+                "FALHA/EP (1 POR PERDA): %s\\n" +
                 "FALHA/FR: %s\\n" +
                 "PAUSED/IMU: %s\\n" +
                 "EP PERDA: %d\\n" +
                 "EP/IMU: %s\\n" +
-                "CAUSA TOP: %s\\n" +
+                "CAUSA EXPLÍCITA TOP: %s\\n" +
                 "%s\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
@@ -909,15 +921,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         return if (elapsed > 0.0) acceptedPoseFramesTotal / elapsed else 0.0
     }
 
-    private fun activeElapsedSeconds(): Double {
-        if (firstFrameAtNanos <= 0L) return 0.0
+    private fun activeElapsedNanos(): Long {
+        if (firstFrameAtNanos <= 0L) return 0L
         val now = android.os.SystemClock.elapsedRealtimeNanos()
-        val wallElapsedMs = (now - firstFrameAtNanos) / 1_000_000L
-        val currentBackgroundMs = if (appPausedStartedAtNanos > 0L)
-            ((now - appPausedStartedAtNanos) / 1_000_000L).coerceAtLeast(0L) else 0L
-        val activeMs = (wallElapsedMs - totalAppPausedDurationMs - currentBackgroundMs).coerceAtLeast(1L)
-        return activeMs / 1000.0
+        val currentFrameInterval = if (lastActiveFrameAtNanos > 0L && now > lastActiveFrameAtNanos)
+            now - lastActiveFrameAtNanos else 0L
+        return activeFrameElapsedNanos + currentFrameInterval
     }
+
+    private fun activeElapsedSeconds(): Double =
+        activeElapsedNanos().coerceAtLeast(1L) / 1_000_000_000.0
 
     private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
         val now = android.os.SystemClock.elapsedRealtimeNanos()
@@ -1101,25 +1114,26 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
     private fun saveAndCopyTest(testName: String) {
         val nowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val activeElapsedNow = activeElapsedNanos()
         if (snapshotBaselineAtNanos == 0L) {
-            snapshotBaselineAtNanos = firstFrameAtNanos.takeIf { it > 0L } ?: nowNanos
+            snapshotBaselineAtNanos = nowNanos
+            snapshotBaselineActiveElapsedNanos = 0L
             snapshotBaselineFrames = 0L
             snapshotBaselineTrackingFrames = 0L
             snapshotBaselineAcceptedFrames = 0L
-            snapshotBaselineAppPausedMs = 0L
         }
-        val elapsedMs = ((nowNanos - snapshotBaselineAtNanos) / 1_000_000L -
-            (totalAppPausedDurationMs - snapshotBaselineAppPausedMs)).coerceAtLeast(1L)
+        val elapsedNanos = (activeElapsedNow - snapshotBaselineActiveElapsedNanos).coerceAtLeast(1L)
         val phaseFrames = frameCount - snapshotBaselineFrames
         val phaseTracking = trackingFrames - snapshotBaselineTrackingFrames
         val phaseAccepted = acceptedPoseFramesTotal - snapshotBaselineAcceptedFrames
-        val phaseSeconds = elapsedMs / 1000.0
+        val phaseSeconds = elapsedNanos / 1_000_000_000.0
         val phaseSummary = String.format(Locale.US,
             "MÉDIA DA ETAPA (%s): CAM %.1f · TRACK %.1f · ACEITA %.1f FPS · duração %.1fs\\n",
             testName, phaseFrames / phaseSeconds, phaseTracking / phaseSeconds,
             phaseAccepted / phaseSeconds, phaseSeconds)
         val snapshot = (phaseSummary + status.get()).trim()
         snapshotBaselineAtNanos = nowNanos
+        snapshotBaselineActiveElapsedNanos = activeElapsedNow
         snapshotBaselineFrames = frameCount
         snapshotBaselineTrackingFrames = trackingFrames
         snapshotBaselineAcceptedFrames = acceptedPoseFramesTotal
