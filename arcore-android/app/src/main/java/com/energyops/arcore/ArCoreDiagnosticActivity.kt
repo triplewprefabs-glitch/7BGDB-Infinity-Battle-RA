@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.15
+ * ENERGY OPS ARCore 0.10.16
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -135,6 +135,24 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var measuredCameraFps = 0.0
     private var measuredTrackingFps = 0.0
     private var measuredAcceptedPoseFps = 0.0
+    // Lifetime averages from the first unique camera frame in this app session.
+    private var firstFrameAtNanos = 0L
+    private var acceptedPoseFramesTotal = 0L
+    // Continuous TRACKING runs and non-TRACKING interruptions, excluding app background time.
+    private var trackingRunStartedAtNanos = 0L
+    private var currentTrackingRunMs = 0L
+    private var totalTrackingRunMs = 0L
+    private var maxTrackingRunMs = 0L
+    private var trackingRunCount = 0L
+    private var pausedRunStartedAtNanos = 0L
+    private var currentPausedRunMs = 0L
+    private var totalPausedRunMs = 0L
+    private var maxPausedRunMs = 0L
+    private var pausedRunCount = 0L
+    private var pausedUnder100Ms = 0L
+    private var paused100To300Ms = 0L
+    private var paused300To1000Ms = 0L
+    private var pausedOver1000Ms = 0L
     // Sparse Y-plane sampling diagnoses camera brightness without changing ARCore tracking.
     private var lastLuminanceSampleNanos = 0L
     private var cameraLumaMean = Double.NaN
@@ -338,6 +356,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             finalizeActiveLostDuration(pauseNow)
             lostStartedAtNanos = 0L
         }
+        if (trackingRunStartedAtNanos > 0L) finalizeTrackingRun(pauseNow)
+        if (pausedRunStartedAtNanos > 0L) finalizePausedRun(pauseNow)
         if (appPausedStartedAtNanos == 0L) appPausedStartedAtNanos = pauseNow
         previousPose = null
         recoveryCandidatePose = null
@@ -473,6 +493,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
             lastFrameNanos = cameraFrameTimestamp
             frameCount++
+            val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            if (firstFrameAtNanos == 0L) firstFrameAtNanos = frameNowNanos
             cameraFramesInWindow++
 
             val now = System.currentTimeMillis()
@@ -518,6 +540,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
         val trackingName = tracking.toString()
+        updateTrackingRunMetrics(tracking, android.os.SystemClock.elapsedRealtimeNanos())
         val trackingStateChanged = trackingName != previousTrackingState
         if (trackingStateChanged) {
             trackingTransitionCount++
@@ -557,6 +580,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     lastDeltaMeters = 0.0
                     lastDeltaDegrees = 0.0
                     acceptedPoseFramesInWindow++
+                    acceptedPoseFramesTotal++
                     lastPoseEvent = "NOVA BASELINE TRACKING"
                 } else {
                     val delta = distanceBetween(old, pose)
@@ -613,6 +637,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             filteredPathMeters = 0.0
                             relocalizationCount++
                             acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
+                        acceptedPoseFramesTotal++
+                            acceptedPoseFramesTotal++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
                             lastPoseEvent = if (rotatingRecovery)
@@ -746,10 +773,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.15\\n" +
+            "ENERGY OPS · ARCORE 0.10.16\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
+                "MÉDIA TOTAL CAM/TRACK/ACEITA: %.1f/%.1f/%.1f FPS\\n" +
+                "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
+                "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
+                "PAUSAS ms: <=100:%d · 101-300:%d · 301-1000:%d · >1000:%d\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
@@ -778,10 +809,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
+                "MÉDIA TOTAL desde início · pausas excluem app em segundo plano.\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
                 "Câmera processada localmente.",
             trackingText, frameCount, measuredCameraFps,
             measuredTrackingFps, measuredAcceptedPoseFps,
+            cumulativeCameraFps(), cumulativeTrackingFps(), cumulativeAcceptedPoseFps(),
+            currentTrackingRunMs, maxTrackingRunMs, trackingRunCount,
+            currentPausedRunMs, maxPausedRunMs, pausedRunCount,
+            pausedUnder100Ms, paused100To300Ms, paused300To1000Ms, pausedOver1000Ms,
             rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
             rawQx, rawQy, rawQz, rawQw,
@@ -806,6 +842,63 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
             nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
         )
+    }
+
+    private fun updateTrackingRunMetrics(tracking: TrackingState, nowNanos: Long) {
+        if (tracking == TrackingState.TRACKING) {
+            if (pausedRunStartedAtNanos > 0L) finalizePausedRun(nowNanos)
+            if (trackingRunStartedAtNanos == 0L) {
+                trackingRunStartedAtNanos = nowNanos
+                trackingRunCount++
+            }
+            currentTrackingRunMs = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        } else {
+            if (trackingRunStartedAtNanos > 0L) finalizeTrackingRun(nowNanos)
+            if (pausedRunStartedAtNanos == 0L) {
+                pausedRunStartedAtNanos = nowNanos
+                pausedRunCount++
+            }
+            currentPausedRunMs = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        }
+    }
+
+    private fun finalizeTrackingRun(nowNanos: Long) {
+        if (trackingRunStartedAtNanos <= 0L) return
+        val duration = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        totalTrackingRunMs += duration
+        if (duration > maxTrackingRunMs) maxTrackingRunMs = duration
+        currentTrackingRunMs = duration
+        trackingRunStartedAtNanos = 0L
+    }
+
+    private fun finalizePausedRun(nowNanos: Long) {
+        if (pausedRunStartedAtNanos <= 0L) return
+        val duration = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        totalPausedRunMs += duration
+        if (duration > maxPausedRunMs) maxPausedRunMs = duration
+        currentPausedRunMs = duration
+        when {
+            duration <= 100L -> pausedUnder100Ms++
+            duration <= 300L -> paused100To300Ms++
+            duration <= 1000L -> paused300To1000Ms++
+            else -> pausedOver1000Ms++
+        }
+        pausedRunStartedAtNanos = 0L
+    }
+
+    private fun cumulativeCameraFps(): Double {
+        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        return if (elapsed > 0.0) frameCount / elapsed else 0.0
+    }
+
+    private fun cumulativeTrackingFps(): Double {
+        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        return if (elapsed > 0.0) trackingFrames / elapsed else 0.0
+    }
+
+    private fun cumulativeAcceptedPoseFps(): Double {
+        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        return if (elapsed > 0.0) acceptedPoseFramesTotal / elapsed else 0.0
     }
 
     private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
