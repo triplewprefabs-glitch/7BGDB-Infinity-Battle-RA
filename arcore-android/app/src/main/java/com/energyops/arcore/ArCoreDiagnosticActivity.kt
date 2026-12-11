@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.13
+ * ENERGY OPS ARCore 0.10.14
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.13\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.14\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -472,9 +472,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 if (intervalMs > 0.0) fps = 1000.0 / intervalMs
             }
 
-            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame)
             val now = System.currentTimeMillis()
-            if (now - lastUiUpdate >= 250L) {
+            val refreshDiagnosticsText = now - lastUiUpdate >= 250L
+            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame, refreshDiagnosticsText)
+            if (refreshDiagnosticsText) {
                 lastUiUpdate = now
                 status.set(message)
                 runOnUiThread { if (!isFinishing) statusView.text = status.get() }
@@ -484,7 +485,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun buildDiagnostics(camera: Camera, frameTimestampNanos: Long, frame: com.google.ar.core.Frame): String {
+    private fun buildDiagnostics(
+        camera: Camera,
+        frameTimestampNanos: Long,
+        frame: com.google.ar.core.Frame,
+        refreshText: Boolean
+    ): String {
         updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
@@ -670,6 +676,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastPoseEvent = "SEM TRACKING · AGUARDANDO NOVA BASELINE"
         }
 
+        // Pose validation, counters and recovery remain per camera frame.
+        // Expensive text formatting is limited to the 4 Hz display refresh.
+        if (!refreshText) return status.get()
+
         val trackingText = when (tracking) {
             TrackingState.TRACKING -> "TRACKING · pose atualizada"
             TrackingState.PAUSED -> "PAUSED · ${camera.trackingFailureReason}"
@@ -708,7 +718,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.13\\n" +
+            "ENERGY OPS · ARCORE 0.10.14\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
@@ -770,7 +780,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
     private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
         val now = android.os.SystemClock.elapsedRealtimeNanos()
-        if (lastLuminanceSampleNanos > 0L && now - lastLuminanceSampleNanos < 500_000_000L) return
+        if (lastLuminanceSampleNanos > 0L && now - lastLuminanceSampleNanos < 2_000_000_000L) return
         lastLuminanceSampleNanos = now
         var image: Image? = null
         try {
@@ -790,11 +800,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             var maxValue = 0
             var darkCount = 0
             var samples = 0
-            // 12x8 points, sampled every 500 ms; no image copy or color conversion.
-            for (gy in 0 until 8) {
-                val y = ((gy * (height - 1)) / 7).coerceAtLeast(0)
-                for (gx in 0 until 12) {
-                    val x = ((gx * (width - 1)) / 11).coerceAtLeast(0)
+            // 6x4 points, sampled every 2 s; no image copy or color conversion.
+            for (gy in 0 until 4) {
+                val y = ((gy * (height - 1)) / 3).coerceAtLeast(0)
+                for (gx in 0 until 6) {
+                    val x = ((gx * (width - 1)) / 5).coerceAtLeast(0)
                     val index = y * rowStride + x * pixelStride
                     if (index < buffer.limit()) {
                         val value = buffer.get(index).toInt() and 0xFF
