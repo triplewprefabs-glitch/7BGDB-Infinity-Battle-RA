@@ -138,6 +138,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     // Lifetime averages from the first unique camera frame in this app session.
     private var firstFrameAtNanos = 0L
     private var acceptedPoseFramesTotal = 0L
+    private var snapshotBaselineAtNanos = 0L
+    private var snapshotBaselineFrames = 0L
+    private var snapshotBaselineTrackingFrames = 0L
+    private var snapshotBaselineAcceptedFrames = 0L
+    private var snapshotBaselineAppPausedMs = 0L
     // Continuous TRACKING runs and non-TRACKING interruptions, excluding app background time.
     private var trackingRunStartedAtNanos = 0L
     private var currentTrackingRunMs = 0L
@@ -781,6 +786,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
                 "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
                 "PAUSAS ms: <=100:%d · 101-300:%d · 301-1000:%d · >1000:%d\\n" +
+                "TEMPO ACUM. TRACK/PAUSA: %d/%d s\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
@@ -818,6 +824,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             currentTrackingRunMs, maxTrackingRunMs, trackingRunCount,
             currentPausedRunMs, maxPausedRunMs, pausedRunCount,
             pausedUnder100Ms, paused100To300Ms, paused300To1000Ms, pausedOver1000Ms,
+            (totalTrackingRunMs + currentTrackingRunMs) / 1000L,
+            (totalPausedRunMs + currentPausedRunMs) / 1000L,
             rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
             rawQx, rawQy, rawQz, rawQw,
@@ -887,18 +895,28 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun cumulativeCameraFps(): Double {
-        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        val elapsed = activeElapsedSeconds()
         return if (elapsed > 0.0) frameCount / elapsed else 0.0
     }
 
     private fun cumulativeTrackingFps(): Double {
-        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        val elapsed = activeElapsedSeconds()
         return if (elapsed > 0.0) trackingFrames / elapsed else 0.0
     }
 
     private fun cumulativeAcceptedPoseFps(): Double {
-        val elapsed = if (firstFrameAtNanos > 0L) (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos) / 1_000_000_000.0 else 0.0
+        val elapsed = activeElapsedSeconds()
         return if (elapsed > 0.0) acceptedPoseFramesTotal / elapsed else 0.0
+    }
+
+    private fun activeElapsedSeconds(): Double {
+        if (firstFrameAtNanos <= 0L) return 0.0
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val wallElapsedMs = (now - firstFrameAtNanos) / 1_000_000L
+        val currentBackgroundMs = if (appPausedStartedAtNanos > 0L)
+            ((now - appPausedStartedAtNanos) / 1_000_000L).coerceAtLeast(0L) else 0L
+        val activeMs = (wallElapsedMs - totalAppPausedDurationMs - currentBackgroundMs).coerceAtLeast(1L)
+        return activeMs / 1000.0
     }
 
     private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
@@ -1082,7 +1100,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun saveAndCopyTest(testName: String) {
-        val snapshot = status.get().trim()
+        val nowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        if (snapshotBaselineAtNanos == 0L) {
+            snapshotBaselineAtNanos = firstFrameAtNanos.takeIf { it > 0L } ?: nowNanos
+            snapshotBaselineFrames = 0L
+            snapshotBaselineTrackingFrames = 0L
+            snapshotBaselineAcceptedFrames = 0L
+            snapshotBaselineAppPausedMs = 0L
+        }
+        val elapsedMs = ((nowNanos - snapshotBaselineAtNanos) / 1_000_000L -
+            (totalAppPausedDurationMs - snapshotBaselineAppPausedMs)).coerceAtLeast(1L)
+        val phaseFrames = frameCount - snapshotBaselineFrames
+        val phaseTracking = trackingFrames - snapshotBaselineTrackingFrames
+        val phaseAccepted = acceptedPoseFramesTotal - snapshotBaselineAcceptedFrames
+        val phaseSeconds = elapsedMs / 1000.0
+        val phaseSummary = String.format(Locale.US,
+            "MÉDIA DA ETAPA (%s): CAM %.1f · TRACK %.1f · ACEITA %.1f FPS · duração %.1fs\\n",
+            testName, phaseFrames / phaseSeconds, phaseTracking / phaseSeconds,
+            phaseAccepted / phaseSeconds, phaseSeconds)
+        val snapshot = (phaseSummary + status.get()).trim()
+        snapshotBaselineAtNanos = nowNanos
+        snapshotBaselineFrames = frameCount
+        snapshotBaselineTrackingFrames = trackingFrames
+        snapshotBaselineAcceptedFrames = acceptedPoseFramesTotal
+        snapshotBaselineAppPausedMs = totalAppPausedDurationMs
         if (snapshot.isBlank()) {
             Toast.makeText(this, "Ainda não há diagnóstico para copiar.", Toast.LENGTH_SHORT).show()
             return
