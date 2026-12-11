@@ -1,34 +1,36 @@
-# ENERGY OPS ARCore 0.10.16
+# ENERGY OPS ARCore 0.10.17
 
-## Versão 0.10.16 — médias por etapa e duração das interrupções
+## Versão 0.10.17 — tempo ativo por frames e causas por episódio
 
-Esta versão amplia a instrumentação sem alterar os limites de movimento, os critérios de recuperação, a resolução, o foco ou a configuração de câmera.
+Esta versão corrige a instrumentação de diagnóstico. Não altera limites de movimento, critérios de recuperação, resolução, foco ou configuração da câmera.
 
-### Taxas de quadros
+### Médias de FPS
 
-- **FPS CAM / TRACK / ACEITA:** taxas móveis de aproximadamente 1 segundo, úteis para observar o comportamento recente.
-- **MÉDIA TOTAL CAM/TRACK/ACEITA:** médias desde o primeiro frame da sessão, divididas pelo tempo em que o app esteve ativo. O tempo em segundo plano é excluído.
-- Ao tocar em cada botão de cópia, o texto copiado inclui também **MÉDIA DA ETAPA**, calculada desde a cópia anterior. Assim, copie parado, caminhando e giro 360° ao final de cada etapa para obter médias separadas.
+- **FPS CAM / TRACK / ACEITA:** taxas móveis de aproximadamente 1 segundo.
+- **MÉDIA TOTAL:** usa o tempo acumulado entre frames únicos recebidos pela câmera.
+- **MÉDIA DA ETAPA:** usa a mesma base temporal, com baseline separado a cada cópia.
+- O intervalo é interrompido quando o app entra em segundo plano; tempo sem frames nesse período não entra na média.
+- O tempo é medido pelo relógio monotônico do Android entre callbacks de frames, evitando depender de uma estimativa de tempo total desde o primeiro frame.
 
-**FPS ACEITA** conta atualizações de pose válidas aceitas pelo diagnóstico (baseline, pose normal, deriva estacionária suprimida ou relocalização). Não representa velocidade física.
+### Causas das interrupções
 
-### Continuidade do tracking
+- **FALHA/EP (1 POR PERDA):** registra somente o motivo observado no início de cada episódio lógico de perda.
+- Mudanças de motivo enquanto a mesma interrupção PAUSED continua não criam episódios adicionais.
+- **CAUSA EXPLÍCITA TOP:** mostra o motivo explícito mais frequente. Se o ARCore só reportar NONE, o diagnóstico informa que não houve causa explícita; NONE não é tratado como uma causa técnica.
+- **FALHA/FR:** continua contando cada frame não-TRACKING por motivo, permitindo comparar episódios e frames.
 
-- **TRACK CONT.:** duração da sequência TRACKING atual, maior sequência registrada e número de sequências.
-- **PAUSA ARCORE:** duração da interrupção não-TRACKING atual, maior interrupção e quantidade de episódios.
-- **PAUSAS ms:** distribuição das interrupções encerradas em quatro faixas: até 100 ms, 101–300 ms, 301–1000 ms e acima de 1000 ms.
-- **TEMPO ACUM. TRACK/PAUSA:** tempo total em TRACKING e tempo total em estados não-TRACKING observados enquanto o app está ativo.
+### Continuidade e recuperação
 
-O tempo em segundo plano do Android não entra como interrupção do ARCore. Se o app for minimizado, a sequência atual é encerrada e a medição recomeça quando o app volta.
+A versão mantém os contadores de sequências TRACKING, pausas, relocalizações, saltos rejeitados, IMU e luminância. Os filtros e limites de movimento permanecem inalterados.
 
 ### Como testar
 
-Faça as três etapas em uma única sessão, sem minimizar o app:
-1. Deixe o celular imóvel por 30 segundos e toque em **Copiar parado**.
+Faça em uma única sessão, sem minimizar o app:
+1. Segure o celular parado por 30 segundos e toque em **Copiar parado**.
 2. Caminhe lentamente por 30 segundos em ambiente bem iluminado e toque em **Copiar caminhando**.
 3. Faça um giro de 360° lento por 30 segundos e toque em **Copiar 360°**.
-4. Depois, use **Copiar os 3 juntos** e envie o texto completo.
+4. Use **Copiar os 3 juntos** e envie o texto completo.
 
-Copie cada etapa logo ao terminar, pois a média daquela etapa usa o intervalo desde a cópia anterior. Para uma comparação limpa, abra o app e comece pelo teste parado.
+Para comparar com o teste anterior, mantenha o aparelho na mão durante o teste parado. O teste apoiado já mostrou menor aproveitamento de tracking.
 
-A versão mantém resolução preferida 1280×720, foco AUTO, atualização BLOCKING, amostragem leve de luminosidade e atualização visual de 4 Hz. A luminância Y é uma medida relativa da imagem, não um luxímetro. Imagens e sensores são processados localmente.
+A câmera permanece em 1280×720 preferida, foco AUTO, atualização BLOCKING e alvo de 30 FPS. Imagens e sensores são processados localmente.
