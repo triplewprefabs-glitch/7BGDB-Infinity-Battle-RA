@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.14
+ * ENERGY OPS ARCore 0.10.15
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -127,7 +127,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val rotationRecoveryGyroThreshold = 0.20
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
-    private var fps = 0.0
+    // Rolling one-second rates: camera frames, TRACKING frames and accepted poses.
+    private var fpsWindowStartNanos = 0L
+    private var cameraFramesInWindow = 0L
+    private var trackingFramesInWindow = 0L
+    private var acceptedPoseFramesInWindow = 0L
+    private var measuredCameraFps = 0.0
+    private var measuredTrackingFps = 0.0
+    private var measuredAcceptedPoseFps = 0.0
     // Sparse Y-plane sampling diagnoses camera brightness without changing ARCore tracking.
     private var lastLuminanceSampleNanos = 0L
     private var cameraLumaMean = Double.NaN
@@ -464,17 +471,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             // camera timestamp only once, not every GLSurfaceView render callback.
             if (cameraFrameTimestamp <= 0L || cameraFrameTimestamp == lastFrameNanos) return
 
-            val previousFrameTimestamp = lastFrameNanos
             lastFrameNanos = cameraFrameTimestamp
             frameCount++
-            if (previousFrameTimestamp > 0L && cameraFrameTimestamp > previousFrameTimestamp) {
-                val intervalMs = (cameraFrameTimestamp - previousFrameTimestamp) / 1_000_000.0
-                if (intervalMs > 0.0) fps = 1000.0 / intervalMs
-            }
+            cameraFramesInWindow++
 
             val now = System.currentTimeMillis()
             val refreshDiagnosticsText = now - lastUiUpdate >= 250L
             val message = buildDiagnostics(camera, cameraFrameTimestamp, frame, refreshDiagnosticsText)
+            updateMeasuredFrameRates(android.os.SystemClock.elapsedRealtimeNanos())
             if (refreshDiagnosticsText) {
                 lastUiUpdate = now
                 status.set(message)
@@ -483,6 +487,25 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         } catch (e: Exception) {
             setStatus("ERRO NO FRAME ARCORE: ${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    private fun updateMeasuredFrameRates(nowNanos: Long) {
+        if (fpsWindowStartNanos == 0L) {
+            fpsWindowStartNanos = nowNanos
+            return
+        }
+        val elapsedNanos = nowNanos - fpsWindowStartNanos
+        if (elapsedNanos < 1_000_000_000L) return
+
+        val seconds = elapsedNanos / 1_000_000_000.0
+        measuredCameraFps = cameraFramesInWindow / seconds
+        measuredTrackingFps = trackingFramesInWindow / seconds
+        measuredAcceptedPoseFps = acceptedPoseFramesInWindow / seconds
+
+        cameraFramesInWindow = 0L
+        trackingFramesInWindow = 0L
+        acceptedPoseFramesInWindow = 0L
+        fpsWindowStartNanos = nowNanos
     }
 
     private fun buildDiagnostics(
@@ -507,6 +530,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         if (tracking == TrackingState.TRACKING) {
             trackingFrames++
+            trackingFramesInWindow++
             if (lostStartedAtNanos > 0L) {
                 finalizeActiveLostDuration(android.os.SystemClock.elapsedRealtimeNanos())
                 lostStartedAtNanos = 0L
@@ -532,6 +556,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     lastTrackingFrameNanos = frameTimestampNanos
                     lastDeltaMeters = 0.0
                     lastDeltaDegrees = 0.0
+                    acceptedPoseFramesInWindow++
                     lastPoseEvent = "NOVA BASELINE TRACKING"
                 } else {
                     val delta = distanceBetween(old, pose)
@@ -587,6 +612,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             trustedNetZ = 0.0
                             filteredPathMeters = 0.0
                             relocalizationCount++
+                            acceptedPoseFramesInWindow++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
                             lastPoseEvent = if (rotatingRecovery)
@@ -606,6 +632,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         // must never erase real translation: constant-speed walking can have low acceleration.
                         stationarySuppressedFrames++
                         stationarySuppressedMeters += delta
+                        acceptedPoseFramesInWindow++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
@@ -622,6 +649,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         trustedNetY += dy
                         trustedNetZ += dz
                         if (delta >= movementThresholdMeters) filteredPathMeters += delta
+                        acceptedPoseFramesInWindow++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
@@ -718,9 +746,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.14\\n" +
+            "ENERGY OPS · ARCORE 0.10.15\\n" +
                 "ESTADO: %s\\n" +
-                "FRAMES: %d · FPS: %.1f\\n" +
+                "FRAMES: %d · FPS CAM: %.1f\\n" +
+                "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
@@ -751,7 +780,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
                 "Câmera processada localmente.",
-            trackingText, frameCount, fps,
+            trackingText, frameCount, measuredCameraFps,
+            measuredTrackingFps, measuredAcceptedPoseFps,
             rawX, rawY, rawZ,
             trustedX, trustedY, trustedZ,
             rawQx, rawQy, rawQz, rawQw,
