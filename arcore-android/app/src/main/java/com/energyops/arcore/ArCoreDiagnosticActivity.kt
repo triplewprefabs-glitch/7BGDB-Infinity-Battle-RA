@@ -642,8 +642,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             filteredPathMeters = 0.0
                             relocalizationCount++
                             acceptedPoseFramesInWindow++
-                        acceptedPoseFramesTotal++
-                        acceptedPoseFramesTotal++
+                            acceptedPoseFramesTotal++
                             acceptedPoseFramesTotal++
                             recoveryCandidatePose = null
                             recoveryCandidateFrames = 0
@@ -665,6 +664,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         stationarySuppressedFrames++
                         stationarySuppressedMeters += delta
                         acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
@@ -682,6 +682,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         trustedNetZ += dz
                         if (delta >= movementThresholdMeters) filteredPathMeters += delta
                         acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
                         previousPose = pose
                         lastTrustedPose = pose
                         lastTrackingFrameNanos = frameTimestampNanos
