@@ -1,33 +1,34 @@
-# ENERGY OPS ARCore 0.10.15
+# ENERGY OPS ARCore 0.10.16
 
-## Versão 0.10.15 — medição de FPS efetivo
+## Versão 0.10.16 — médias por etapa e duração das interrupções
 
-O diagnóstico agora apresenta três taxas medidas em janelas reais de aproximadamente um segundo:
+Esta versão amplia a instrumentação sem alterar os limites de movimento, os critérios de recuperação, a resolução, o foco ou a configuração de câmera.
 
-- **FPS CAM:** novos frames de imagem entregues pelo ARCore.
-- **FPS TRACK:** frames em que a câmera informa `TrackingState.TRACKING`, mesmo que uma pose seja inválida ou rejeitada pelo filtro.
-- **FPS ACEITA:** poses válidas que foram aceitas como baseline, atualização normal, deriva estacionária suprimida ou nova baseline após relocalização.
+### Taxas de quadros
 
-As taxas são contagens por segundo calculadas com relógio monotônico. A primeira leitura aparece após completar a primeira janela; os valores seguintes são atualizados a cada janela. Pequenas variações no tamanho da janela são consideradas no cálculo.
+- **FPS CAM / TRACK / ACEITA:** taxas móveis de aproximadamente 1 segundo, úteis para observar o comportamento recente.
+- **MÉDIA TOTAL CAM/TRACK/ACEITA:** médias desde o primeiro frame da sessão, divididas pelo tempo em que o app esteve ativo. O tempo em segundo plano é excluído.
+- Ao tocar em cada botão de cópia, o texto copiado inclui também **MÉDIA DA ETAPA**, calculada desde a cópia anterior. Assim, copie parado, caminhando e giro 360° ao final de cada etapa para obter médias separadas.
 
-**Importante:** FPS ACEITA mede a frequência de poses aceitas pelo diagnóstico; não significa que o aparelho percorreu distância. Uma pose estacionária aceita também conta, pois é uma atualização espacial válida. Frames rejeitados por salto ou pose inválida não entram nessa taxa.
+**FPS ACEITA** conta atualizações de pose válidas aceitas pelo diagnóstico (baseline, pose normal, deriva estacionária suprimida ou relocalização). Não representa velocidade física.
 
-A versão preserva a resolução 1280×720 preferida, foco AUTO, atualização BLOCKING, limites de movimento, critérios de recuperação, amostragem leve de luminosidade e atualização visual de 4 Hz. Não muda o comportamento do tracking; acrescenta medição.
+### Continuidade do tracking
 
-## Como testar
+- **TRACK CONT.:** duração da sequência TRACKING atual, maior sequência registrada e número de sequências.
+- **PAUSA ARCORE:** duração da interrupção não-TRACKING atual, maior interrupção e quantidade de episódios.
+- **PAUSAS ms:** distribuição das interrupções encerradas em quatro faixas: até 100 ms, 101–300 ms, 301–1000 ms e acima de 1000 ms.
+- **TEMPO ACUM. TRACK/PAUSA:** tempo total em TRACKING e tempo total em estados não-TRACKING observados enquanto o app está ativo.
 
-Faça os três testes na mesma sessão, sem colocar o aplicativo em segundo plano:
-1. Celular imóvel por 30 segundos.
-2. Caminhada lenta por 30 segundos em ambiente bem iluminado.
-3. Giro de 360° lento por 30 segundos.
+O tempo em segundo plano do Android não entra como interrupção do ARCore. Se o app for minimizado, a sequência atual é encerrada e a medição recomeça quando o app volta.
 
-Copie cada diagnóstico imediatamente ao terminar sua etapa. Compare **FPS CAM**, **FPS TRACK**, **FPS ACEITA**, **TRACK/SEM**, **RELOCALIZAÇÕES**, **PERTO LIMITE**, **PERDA ATIVA** e **LUZ CÂMERA Y**.
+### Como testar
 
-Interpretação:
-- Se FPS CAM cair, a entrega de frames da câmera está abaixo da cadência esperada.
-- Se FPS CAM ficar perto de 30 e FPS TRACK cair, a perda ocorre no estado de tracking do ARCore.
-- Se FPS TRACK ficar alto e FPS ACEITA cair, a validação/rejeição de poses está descartando atualizações.
+Faça as três etapas em uma única sessão, sem minimizar o app:
+1. Deixe o celular imóvel por 30 segundos e toque em **Copiar parado**.
+2. Caminhe lentamente por 30 segundos em ambiente bem iluminado e toque em **Copiar caminhando**.
+3. Faça um giro de 360° lento por 30 segundos e toque em **Copiar 360°**.
+4. Depois, use **Copiar os 3 juntos** e envie o texto completo.
 
-A luminância Y é uma amostra relativa da imagem da câmera, não um luxímetro nem um limite oficial do ARCore. Imagens e sensores são processados localmente.
+Copie cada etapa logo ao terminar, pois a média daquela etapa usa o intervalo desde a cópia anterior. Para uma comparação limpa, abra o app e comece pelo teste parado.
 
-Os quatro botões de cópia permanecem disponíveis.
+A versão mantém resolução preferida 1280×720, foco AUTO, atualização BLOCKING, amostragem leve de luminosidade e atualização visual de 4 Hz. A luminância Y é uma medida relativa da imagem, não um luxímetro. Imagens e sensores são processados localmente.
