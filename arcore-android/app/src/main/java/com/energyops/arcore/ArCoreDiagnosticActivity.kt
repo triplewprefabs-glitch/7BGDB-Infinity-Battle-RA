@@ -2,6 +2,7 @@ package com.energyops.arcore
 
 import android.app.Activity
 import android.Manifest
+import android.media.Image
 import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -44,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.12
+ * ENERGY OPS ARCore 0.10.13
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -56,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.12\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.13\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -127,6 +128,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lastDeltaMeters = 0.0
     private var lastDeltaDegrees = 0.0
     private var fps = 0.0
+    // Sparse Y-plane sampling diagnoses camera brightness without changing ARCore tracking.
+    private var lastLuminanceSampleNanos = 0L
+    private var cameraLumaMean = Double.NaN
+    private var cameraLumaMin = -1
+    private var cameraLumaMax = -1
+    private var cameraDarkPixelPercent = Double.NaN
+    private var cameraLumaSampleCount = 0L
+    private var cameraLumaUnavailableCount = 0L
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
@@ -463,7 +472,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 if (intervalMs > 0.0) fps = 1000.0 / intervalMs
             }
 
-            val message = buildDiagnostics(camera, cameraFrameTimestamp)
+            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame)
             val now = System.currentTimeMillis()
             if (now - lastUiUpdate >= 250L) {
                 lastUiUpdate = now
@@ -475,7 +484,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun buildDiagnostics(camera: Camera, frameTimestampNanos: Long): String {
+    private fun buildDiagnostics(camera: Camera, frameTimestampNanos: Long, frame: com.google.ar.core.Frame): String {
+        updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
         val trackingName = tracking.toString()
@@ -698,7 +708,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.12\\n" +
+            "ENERGY OPS · ARCORE 0.10.13\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS: %.1f\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
@@ -726,6 +736,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "CAUSA TOP: %s\\n" +
                 "%s\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
@@ -748,9 +759,67 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
             sensor.first, accelText, gyroText, sensorAgeMs,
+            if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
+            cameraLumaMin, cameraLumaMax,
+            if (cameraDarkPixelPercent.isFinite()) String.format(Locale.US, "%.1f", cameraDarkPixelPercent) else "N/D",
+            cameraLumaSampleCount, cameraLumaUnavailableCount,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
             nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
         )
+    }
+
+    private fun updateCameraLuminance(frame: com.google.ar.core.Frame) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        if (lastLuminanceSampleNanos > 0L && now - lastLuminanceSampleNanos < 500_000_000L) return
+        lastLuminanceSampleNanos = now
+        var image: Image? = null
+        try {
+            image = frame.acquireCameraImage()
+            val plane = image.planes.firstOrNull() ?: return
+            val buffer = plane.buffer
+            val width = image.width
+            val height = image.height
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) {
+                cameraLumaUnavailableCount++
+                return
+            }
+            var sum = 0L
+            var minValue = 255
+            var maxValue = 0
+            var darkCount = 0
+            var samples = 0
+            // 12x8 points, sampled every 500 ms; no image copy or color conversion.
+            for (gy in 0 until 8) {
+                val y = ((gy * (height - 1)) / 7).coerceAtLeast(0)
+                for (gx in 0 until 12) {
+                    val x = ((gx * (width - 1)) / 11).coerceAtLeast(0)
+                    val index = y * rowStride + x * pixelStride
+                    if (index < buffer.limit()) {
+                        val value = buffer.get(index).toInt() and 0xFF
+                        sum += value
+                        if (value < minValue) minValue = value
+                        if (value > maxValue) maxValue = value
+                        if (value < 45) darkCount++
+                        samples++
+                    }
+                }
+            }
+            if (samples > 0) {
+                cameraLumaMean = sum.toDouble() / samples
+                cameraLumaMin = minValue
+                cameraLumaMax = maxValue
+                cameraDarkPixelPercent = darkCount * 100.0 / samples
+                cameraLumaSampleCount++
+            } else {
+                cameraLumaUnavailableCount++
+            }
+        } catch (_: Exception) {
+            cameraLumaUnavailableCount++
+        } finally {
+            try { image?.close() } catch (_: Exception) {}
+        }
     }
 
     private fun isValidPose(pose: Pose): Boolean {
