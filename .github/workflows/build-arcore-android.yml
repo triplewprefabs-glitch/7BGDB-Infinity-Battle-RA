@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.12 includes lifecycle-aware tracking-loss diagnostics.
+# 0.10.13 adds sparse camera luminance diagnostics for tracking-loss analysis.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.12-debug
+          name: energy-ops-arcore-0.10.13-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
