@@ -64,6 +64,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     private var markerImageIndex = -1
     private var trackedMarker: AugmentedImage? = null
+    // Keep the last reliable marker world pose through very brief ARCore image-tracking flickers.
+    private var lastStableMarkerPose: Pose? = null
+    private var lastStableMarkerAtNanos = 0L
+    private val markerSignalGraceNanos = 700_000_000L
     @Volatile private var markerDiagnostic = "AGUARDANDO MARCADOR ORIGINAL (15 x 15 cm)"
     @Volatile private var installRequested = false
 
@@ -599,19 +603,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     // A lightweight 3D beacon rendered in the marker's own ARCore pose.
     // It is real geometry in the camera's depth space, not a screen-space icon.
     private fun drawMarkerSignal(camera: Camera) {
-        val image = trackedMarker ?: return
-        if (image.trackingState != TrackingState.TRACKING ||
-            image.trackingMethod != AugmentedImage.TrackingMethod.FULL_TRACKING ||
-            camera.trackingState != TrackingState.TRACKING ||
-            markerSignalProgram == 0
-        ) return
+        if (camera.trackingState != TrackingState.TRACKING || markerSignalProgram == 0) return
+
+        val image = trackedMarker
+        val nowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val freshPose = image?.takeIf {
+            it.trackingState == TrackingState.TRACKING &&
+            it.trackingMethod == AugmentedImage.TrackingMethod.FULL_TRACKING
+        }?.centerPose
+
+        // Refresh only from a fully tracked observation. Brief PAUSED/LAST_KNOWN_POSE
+        // frames do not make the beacon disappear or jump to an uncertain location.
+        if (freshPose != null) {
+            lastStableMarkerPose = freshPose
+            lastStableMarkerAtNanos = nowNanos
+        }
+        val markerPose = lastStableMarkerPose ?: return
+        if (nowNanos - lastStableMarkerAtNanos > markerSignalGraceNanos) return
 
         val model = FloatArray(16)
         val view = FloatArray(16)
         val projection = FloatArray(16)
         val viewModel = FloatArray(16)
         val mvp = FloatArray(16)
-        image.centerPose.toMatrix(model, 0)
+        markerPose.toMatrix(model, 0)
         camera.getViewMatrix(view, 0)
         camera.getProjectionMatrix(projection, 0, 0.1f, 20.0f)
         Matrix.multiplyMM(viewModel, 0, view, 0, model, 0)
