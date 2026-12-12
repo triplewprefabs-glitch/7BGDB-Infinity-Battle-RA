@@ -93,6 +93,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lossEpisodeOpen = false
     private var lastLostDurationMs = 0L
     private var lastTrackingFrameNanos = 0L
+    // Debounce very short PAUSED flickers before starting pose recovery.
+    private var nonTrackingStartedAtNanos = 0L
+    private var pauseInterruptionCommitted = false
     private var trustedNetX = 0.0
     private var trustedNetY = 0.0
     private var trustedNetZ = 0.0
@@ -120,6 +123,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val maximumPlausibleSpeedMetersPerSecond = 5.0
     private val minimumJumpAllowanceMeters = 0.04
     private val recoveryStableFramesRequired = 3
+    private val transientPauseGraceNanos = 150_000_000L
     private val recoveryPositionToleranceMeters = 0.45
     private val recoveryRotationToleranceDegrees = 35.0
     // During fast physical rotation, permit a wider stable-baseline window.
@@ -570,6 +574,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val q = pose.rotationQuaternion
 
         if (tracking == TrackingState.TRACKING) {
+            // A short PAUSED flicker does not invalidate the last trusted pose.
+            nonTrackingStartedAtNanos = 0L
+            pauseInterruptionCommitted = false
             trackingFrames++
             trackingFramesInWindow++
             if (lostStartedAtNanos > 0L) {
@@ -753,6 +760,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
             }
         } else {
+            val lossNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            if (nonTrackingStartedAtNanos == 0L) nonTrackingStartedAtNanos = lossNowNanos
+            val sustainedLoss = lossNowNanos - nonTrackingStartedAtNanos > transientPauseGraceNanos
             lostTrackingFrames++
             if (tracking == TrackingState.PAUSED) {
                 val imuStateAtPause = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
@@ -779,23 +789,28 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             }
             activeFailureReason = reasonKey
-            if (previousPose != null) {
-                trackingInterruptionCount++
-                // Never combine movement measured before and after an ARCore tracking interruption.
-                trustedNetX = 0.0
-                trustedNetY = 0.0
-                trustedNetZ = 0.0
-                filteredPathMeters = 0.0
-                lastPoseEvent = "TRACKING INTERROMPIDO · MÉTRICAS DO SEGMENTO ZERADAS"
+            if (sustainedLoss && !pauseInterruptionCommitted) {
+                if (previousPose != null) {
+                    trackingInterruptionCount++
+                    // Never combine movement measured before and after a sustained ARCore interruption.
+                    trustedNetX = 0.0
+                    trustedNetY = 0.0
+                    trustedNetZ = 0.0
+                    filteredPathMeters = 0.0
+                    lastPoseEvent = "TRACKING INTERROMPIDO · MÉTRICAS DO SEGMENTO ZERADAS"
+                }
+                if (lastTrustedPose != null) awaitingTrackingRecovery = true
+                previousPose = null
+                recoveryCandidatePose = null
+                recoveryCandidateFrames = 0
+                lastTrackingFrameNanos = 0L
+                pauseInterruptionCommitted = true
             }
-            if (lastTrustedPose != null) awaitingTrackingRecovery = true
-            previousPose = null
-            recoveryCandidatePose = null
-            recoveryCandidateFrames = 0
-            lastTrackingFrameNanos = 0L
-            lastDeltaMeters = 0.0
-            lastDeltaDegrees = 0.0
-            lastPoseEvent = "SEM TRACKING · AGUARDANDO NOVA BASELINE"
+            if (pauseInterruptionCommitted) {
+                lastDeltaMeters = 0.0
+                lastDeltaDegrees = 0.0
+                lastPoseEvent = "SEM TRACKING · AGUARDANDO NOVA BASELINE"
+            }
         }
 
         // Pose validation, counters and recovery remain per camera frame.
