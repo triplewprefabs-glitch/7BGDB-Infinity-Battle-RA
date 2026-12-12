@@ -84,6 +84,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var totalAppPausedDurationMs = 0L
     private var recoveryCandidatePose: Pose? = null
     private var recoveryCandidateFrames = 0
+    // After a real TRACKING interruption, require a stable multi-frame recovery before publishing pose again.
+    private var awaitingTrackingRecovery = false
     private var relocalizationCount = 0L
     private var invalidPoseCount = 0L
     private var lostStartedAtNanos = 0L
@@ -371,6 +373,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         previousPose = null
         recoveryCandidatePose = null
         recoveryCandidateFrames = 0
+        awaitingTrackingRecovery = lastTrustedPose != null
         lastTrackingFrameNanos = 0L
         currentLostStreak = 0L
         trustedNetX = 0.0
@@ -587,7 +590,55 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 recoveryCandidateFrames = 0
             } else {
                 val old = previousPose
-                if (old == null) {
+                if (old == null && awaitingTrackingRecovery) {
+                    // Do not accept the first frame after PAUSED as a fresh baseline:
+                    // ARCore may resume with a discontinuous world pose.
+                    val candidate = recoveryCandidatePose
+                    val recoveryImu = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+                    val rotatingRecovery = recoveryImu.first == "MOVIMENTO" &&
+                        recoveryImu.third.isFinite() &&
+                        recoveryImu.third >= rotationRecoveryGyroThreshold
+                    val positionTolerance = if (rotatingRecovery)
+                        rotationRecoveryPositionToleranceMeters else recoveryPositionToleranceMeters
+                    val angleTolerance = if (rotatingRecovery)
+                        rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
+                    if (candidate != null &&
+                        distanceBetween(candidate, pose) <= positionTolerance &&
+                        rotationDeltaDegrees(candidate, pose) <= angleTolerance
+                    ) {
+                        recoveryCandidateFrames++
+                    } else {
+                        recoveryCandidatePose = pose
+                        recoveryCandidateFrames = 1
+                    }
+
+                    lastDeltaMeters = if (candidate != null) distanceBetween(candidate, pose) else 0.0
+                    lastDeltaDegrees = if (candidate != null) rotationDeltaDegrees(candidate, pose) else 0.0
+                    if (recoveryCandidateFrames >= recoveryStableFramesRequired) {
+                        val priorTrusted = lastTrustedPose
+                        previousPose = pose
+                        lastTrustedPose = pose
+                        trackingSegmentCount++
+                        lastTrackingFrameNanos = frameTimestampNanos
+                        trustedNetX = 0.0
+                        trustedNetY = 0.0
+                        trustedNetZ = 0.0
+                        filteredPathMeters = 0.0
+                        if (priorTrusted != null && distanceBetween(priorTrusted, pose) > positionTolerance) {
+                            relocalizationCount++
+                            lastPoseEvent = "RECUPERAÇÃO ESTÁVEL · NOVO SEGMENTO"
+                        } else {
+                            lastPoseEvent = "RECUPERAÇÃO ESTÁVEL · CONTINUIDADE"
+                        }
+                        acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
+                        recoveryCandidatePose = null
+                        recoveryCandidateFrames = 0
+                        awaitingTrackingRecovery = false
+                    } else {
+                        lastPoseEvent = "RECUPERAÇÃO PENDENTE · ${recoveryCandidateFrames}/${recoveryStableFramesRequired}"
+                    }
+                } else if (old == null) {
                     previousPose = pose
                     lastTrustedPose = pose
                     trackingSegmentCount++
@@ -737,6 +788,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 filteredPathMeters = 0.0
                 lastPoseEvent = "TRACKING INTERROMPIDO · MÉTRICAS DO SEGMENTO ZERADAS"
             }
+            if (lastTrustedPose != null) awaitingTrackingRecovery = true
             previousPose = null
             recoveryCandidatePose = null
             recoveryCandidateFrames = 0
