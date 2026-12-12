@@ -9,13 +9,23 @@
         android:usesCleartextTraffic="false">
         <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity
-            android:name=".ArCoreDiagnosticActivity"
-            android:configChanges="orientation|screenSize|screenLayout"
+            android:name=".EnergyOpsMenuActivity"
+            android:screenOrientation="portrait"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout"
+            android:screenOrientation="portrait"
+            android:exported="false" />
+        <activity
+            android:name=".ArCoreDiagnosticActivity"
+            android:configChanges="orientation|screenSize|screenLayout"
+            android:screenOrientation="portrait"
+            android:exported="false" />
     </application>
 </manifest>
