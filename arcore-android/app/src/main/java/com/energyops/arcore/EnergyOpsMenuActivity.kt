@@ -121,7 +121,7 @@ class EnergyOpsMenuActivity : Activity() {
             setTextColor(Color.WHITE)
             background = actionBackground()
             setPadding(dp(12), dp(13), dp(12), dp(13))
-            setOnClickListener { startActivity(Intent(this@EnergyOpsMenuActivity, MainActivity::class.java)) }
+            setOnClickListener { startActivity(Intent(this@EnergyOpsMenuActivity, ArCoreDiagnosticActivity::class.java)) }
         }
         card.addView(start, LinearLayout.LayoutParams(-1, dp(54)))
 
