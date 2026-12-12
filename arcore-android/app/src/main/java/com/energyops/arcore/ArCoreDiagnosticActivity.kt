@@ -23,6 +23,8 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.AugmentedImage
+import com.google.ar.core.AugmentedImageDatabase
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
@@ -31,6 +33,10 @@ import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.UnavailableException
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Color
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -55,6 +61,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val testSnapshots = linkedMapOf<String, String>()
 
     @Volatile private var arSession: Session? = null
+    private var markerImageIndex = -1
+    private var trackedMarker: AugmentedImage? = null
+    @Volatile private var markerDiagnostic = "AGUARDANDO MARCADOR ORIGINAL (15 x 15 cm)"
     @Volatile private var installRequested = false
 
     private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.17\nPreparando rastreamento nativo…")
@@ -317,7 +326,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 if (preferredConfig != null) {
                     session.cameraConfig = preferredConfig
                 }
+                val markerDatabase = AugmentedImageDatabase(session)
+                markerImageIndex = markerDatabase.addImage("energy_ops_original", createEnergyOpsMarkerBitmap(), 0.15f)
                 val config = Config(session)
+                config.augmentedImageDatabase = markerDatabase
                 config.updateMode = Config.UpdateMode.BLOCKING
                 config.focusMode = Config.FocusMode.AUTO
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
@@ -502,6 +514,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
+            updateMarkerTracking(frame, camera)
             val cameraFrameTimestamp = frame.timestamp
 
             // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
@@ -521,7 +534,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
             val now = System.currentTimeMillis()
             val refreshDiagnosticsText = now - lastUiUpdate >= 250L
-            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame, refreshDiagnosticsText)
+            val message = buildDiagnostics(camera, cameraFrameTimestamp, frame, refreshDiagnosticsText) + "\n" + markerDiagnostic
             updateMeasuredFrameRates(android.os.SystemClock.elapsedRealtimeNanos())
             if (refreshDiagnosticsText) {
                 lastUiUpdate = now
@@ -530,6 +543,70 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
         } catch (e: Exception) {
             setStatus("ERRO NO FRAME ARCORE: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun createEnergyOpsMarkerBitmap(): Bitmap {
+        val size = 512
+        val quiet = 2
+        val cell = size.toDouble() / 25.0
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint().apply { isAntiAlias = false; color = Color.BLACK }
+        fun module(x: Int, y: Int, black: Boolean) {
+            if (!black) return
+            val left = kotlin.math.round((x + quiet) * cell).toInt()
+            val top = kotlin.math.round((y + quiet) * cell).toInt()
+            val right = left + kotlin.math.ceil(cell).toInt()
+            val bottom = top + kotlin.math.ceil(cell).toInt()
+            canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), paint)
+        }
+        fun finder(ox: Int, oy: Int) {
+            for (y in 0 until 7) for (x in 0 until 7) {
+                val edge = x == 0 || x == 6 || y == 0 || y == 6
+                val center = x in 2..4 && y in 2..4
+                module(ox + x, oy + y, edge || center)
+            }
+        }
+        finder(0, 0); finder(14, 0); finder(0, 14)
+        for (i in 8 until 14) {
+            module(i, 7, i % 2 != 0)
+            module(7, i, i % 2 != 0)
+        }
+        for (y in 0 until 21) for (x in 0 until 21) {
+            val inFinder = (x < 7 && y < 7) || (x >= 14 && y < 7) || (x < 7 && y >= 14)
+            val timing = (x == 7 && y >= 8 && y < 14) || (y == 7 && x >= 8 && x < 14)
+            val alignment = x in 13..17 && y in 13..17
+            if (inFinder || timing || alignment) continue
+            val h = ((x + 1) * 374761393) xor ((y + 3) * 668265263) xor (((x + 1) * (y + 3)) * 2246822519L).toInt()
+            if (((h xor (h ushr 13) xor (x * y * 97)) and 1) != 0) module(x, y, true)
+        }
+        for (y in 13..17) for (x in 13..17) {
+            val edge = x == 13 || x == 17 || y == 13 || y == 17
+            val center = x == 15 && y == 15
+            module(x, y, edge || center)
+        }
+        return bitmap
+    }
+
+    private fun updateMarkerTracking(frame: com.google.ar.core.Frame, camera: Camera) {
+        for (image in frame.getUpdatedTrackables(AugmentedImage::class.java)) {
+            if (image.index == markerImageIndex) trackedMarker = image
+        }
+        val image = trackedMarker
+        if (image == null) {
+            markerDiagnostic = "MARCADOR: PROCURANDO · use a impressão original de 15 x 15 cm"
+        } else if (image.trackingState != TrackingState.TRACKING) {
+            markerDiagnostic = "MARCADOR: ${image.trackingState.name} · ${image.trackingMethod.name}"
+        } else {
+            val relative = camera.pose.inverse().compose(image.centerPose)
+            val t = relative.translation
+            markerDiagnostic = String.format(
+                Locale.US,
+                "MARCADOR: DETECTADO · %s · REL CÂMERA X %.3f Y %.3f Z %.3f m · TAM %.2f x %.2f m",
+                image.trackingMethod.name, t[0], t[1], t[2], image.extentX, image.extentZ
+            )
         }
     }
 
