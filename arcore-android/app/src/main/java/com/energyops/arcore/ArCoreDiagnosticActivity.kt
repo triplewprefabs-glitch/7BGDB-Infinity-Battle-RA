@@ -12,6 +12,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.Gravity
@@ -69,6 +70,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.17\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
+    private var markerSignalProgram = 0
+    private val markerSignalVertices = floatBuffer(createMarkerSignalVertices())
     @Volatile private var surfaceWidth = 0
     @Volatile private var surfaceHeight = 0
     private var positionHandle = -1
@@ -479,6 +482,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         cameraTextureId = createExternalTexture()
         cameraProgram = createCameraProgram()
+        markerSignalProgram = createMarkerSignalProgram()
         positionHandle = GLES20.glGetAttribLocation(cameraProgram, "a_Position")
         texCoordHandle = GLES20.glGetAttribLocation(cameraProgram, "a_TexCoord")
         textureHandle = GLES20.glGetUniformLocation(cameraProgram, "u_Texture")
@@ -515,6 +519,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             drawCameraBackground(frame)
             val camera = frame.camera
             updateMarkerTracking(frame, camera)
+            drawMarkerSignal(camera)
             val cameraFrameTimestamp = frame.timestamp
 
             // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
@@ -588,6 +593,113 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             module(x, y, edge || center)
         }
         return bitmap
+    }
+
+
+    // A lightweight 3D beacon rendered in the marker's own ARCore pose.
+    // It is real geometry in the camera's depth space, not a screen-space icon.
+    private fun drawMarkerSignal(camera: Camera) {
+        val image = trackedMarker ?: return
+        if (image.trackingState != TrackingState.TRACKING ||
+            image.trackingMethod != AugmentedImage.TrackingMethod.FULL_TRACKING ||
+            camera.trackingState != TrackingState.TRACKING ||
+            markerSignalProgram == 0
+        ) return
+
+        val model = FloatArray(16)
+        val view = FloatArray(16)
+        val projection = FloatArray(16)
+        val viewModel = FloatArray(16)
+        val mvp = FloatArray(16)
+        image.centerPose.toMatrix(model, 0)
+        camera.getViewMatrix(view, 0)
+        camera.getProjectionMatrix(projection, 0, 0.1f, 20.0f)
+        Matrix.multiplyMM(viewModel, 0, view, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, projection, 0, viewModel, 0)
+
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(true)
+        GLES20.glUseProgram(markerSignalProgram)
+        val matrixHandle = GLES20.glGetUniformLocation(markerSignalProgram, "u_MVP")
+        val colorHandle = GLES20.glGetUniformLocation(markerSignalProgram, "u_Color")
+        val positionHandle3d = GLES20.glGetAttribLocation(markerSignalProgram, "a_Position")
+        GLES20.glUniformMatrix4fv(matrixHandle, 1, false, mvp, 0)
+        GLES20.glUniform4f(colorHandle, 0.10f, 0.92f, 1.0f, 1.0f)
+        markerSignalVertices.position(0)
+        GLES20.glEnableVertexAttribArray(positionHandle3d)
+        GLES20.glVertexAttribPointer(positionHandle3d, 3, GLES20.GL_FLOAT, false, 0, markerSignalVertices)
+        GLES20.glLineWidth(3.0f)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, markerSignalVertices.limit() / 3)
+        GLES20.glDisableVertexAttribArray(positionHandle3d)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+    }
+
+    private fun createMarkerSignalVertices(): FloatArray {
+        val points = ArrayList<Float>()
+        fun line(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float) {
+            points.add(ax); points.add(ay); points.add(az)
+            points.add(bx); points.add(by); points.add(bz)
+        }
+        // Circular ground ring, 7 cm radius, lying on the marker plane.
+        val segments = 40
+        val radius = 0.07f
+        for (i in 0 until segments) {
+            val a = (2.0 * Math.PI * i / segments).toFloat()
+            val b = (2.0 * Math.PI * (i + 1) / segments).toFloat()
+            line(radius * kotlin.math.cos(a), 0.006f, radius * kotlin.math.sin(a),
+                 radius * kotlin.math.cos(b), 0.006f, radius * kotlin.math.sin(b))
+        }
+        // Vertical beacon mast and a compact 3D diamond at its tip.
+        line(0f, 0.008f, 0f, 0f, 0.19f, 0f)
+        val tipY = 0.24f
+        val shoulderY = 0.19f
+        val r = 0.035f
+        line(0f, tipY, 0f, r, shoulderY, 0f)
+        line(0f, tipY, 0f, -r, shoulderY, 0f)
+        line(0f, tipY, 0f, 0f, shoulderY, r)
+        line(0f, tipY, 0f, 0f, shoulderY, -r)
+        line(r, shoulderY, 0f, 0f, shoulderY, r)
+        line(0f, shoulderY, r, -r, shoulderY, 0f)
+        line(-r, shoulderY, 0f, 0f, shoulderY, -r)
+        line(0f, shoulderY, -r, r, shoulderY, 0f)
+        // Cross braces make the beacon visibly three-dimensional from oblique views.
+        line(-0.025f, 0.055f, 0f, 0.025f, 0.055f, 0f)
+        line(0f, 0.055f, -0.025f, 0f, 0.055f, 0.025f)
+        return points.toFloatArray()
+    }
+
+    private fun createMarkerSignalProgram(): Int {
+        val vertex = """
+            uniform mat4 u_MVP;
+            attribute vec4 a_Position;
+            void main() {
+                gl_Position = u_MVP * a_Position;
+            }
+        """.trimIndent()
+        val fragment = """
+            precision mediump float;
+            uniform vec4 u_Color;
+            void main() {
+                gl_FragColor = u_Color;
+            }
+        """.trimIndent()
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        val linked = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
+        if (linked[0] == 0) {
+            val error = GLES20.glGetProgramInfoLog(program)
+            GLES20.glDeleteProgram(program)
+            throw IllegalStateException("Falha no sinal 3D do marcador: $error")
+        }
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        return program
     }
 
     private fun updateMarkerTracking(frame: com.google.ar.core.Frame, camera: Camera) {
