@@ -1,27 +1,31 @@
-# ENERGY OPS ARCore 0.10.20
+# ENERGY OPS ARCore 0.10.21
 
-## Versão 0.10.20 — comparação de resolução e point cloud por estado
+## Versão 0.10.21 — diagnóstico de contraste e detalhe visual
 
-Esta versão prioriza imagem de câmera **1280×720 a 30 FPS** para comparar carga de processamento com o teste anterior em 1920×1080. Se 1280×720 não estiver disponível, usa 1920×1080 e, por último, a primeira configuração de 30 FPS suportada. A resolução e textura efetivamente selecionadas aparecem no diagnóstico; confirme que a linha CÂMERA image mostra 1280x720 para que o teste seja válido.
+Esta versão mantém a câmera em **1280×720 a 30 FPS** (fallback 1920×1080), foco AUTO, atualização BLOCKING e os filtros de pose da versão anterior.
 
-O cabeçalho do diagnóstico agora usa 0.10.20, corrigindo a identificação fixa desatualizada que ainda mostrava 0.10.18.
+O diagnóstico de luminosidade foi ampliado. A cada 2 segundos, uma grade esparsa de 32×18 amostras do plano Y da imagem calcula:
+- luminosidade média, mínimo/máximo e percentual de pixels escuros;
+- desvio-padrão da luminosidade (contraste global aproximado);
+- gradiente médio entre amostras vizinhas (indicador aproximado de detalhes/bordas e nitidez).
 
-A amostragem do Point Cloud continua local e uma vez por segundo, mas agora separa amostras obtidas durante TRACKING e durante PAUSED. O relatório mostra o estado da última amostra, quantidade de amostras, média de pontos e confiança média de cada grupo, além das indisponibilidades. Isso permite verificar se a nuvem vazia aparece também durante TRACKING ou principalmente durante PAUSED. Point Cloud é uma medida auxiliar e não representa todos os recursos internos usados pelo algoritmo de tracking.
+Esses indicadores ajudam a comparar cenas e movimentos, mas **não são uma medição definitiva de motion blur nem uma contagem dos recursos internos do ARCore**. A imagem continua processada localmente; nenhuma imagem ou amostra é transmitida.
 
-**Não foram alterados** filtros de pose, limites de movimento, tolerâncias de recuperação, foco AUTO, atualização BLOCKING ou lógica de relocalização.
+A amostragem continua esparsa, sem cópia integral da imagem e sem conversão de cor. Não foram alterados filtros, tolerâncias de pose, critérios de relocalização ou parâmetros de rastreamento.
 
 ## Como testar
 
-Faça os três testes na mesma sessão, sem minimizar o app e, se possível, no mesmo ambiente e com o mesmo aparelho:
+Faça os três testes na mesma sessão e no mesmo ambiente, sem minimizar o app:
 
 1. Segure o celular parado por 30 segundos e toque em **Copiar parado**.
 2. Caminhe lentamente por 30 segundos e toque em **Copiar caminhando**.
 3. Faça um giro lento de 360° por 30 segundos e toque em **Copiar 360°**.
 4. Use **Copiar os 3 juntos** e envie o relatório completo.
 
-Antes de comparar, confirme em cada relatório:
-- Cabeçalho **ENERGY OPS · ARCORE 0.10.20**.
-- Linha **CÂMERA image 1280x720** (se mostrar 1920x1080, o aparelho não selecionou a resolução-alvo e a comparação não é equivalente).
-- Linha de Point Cloud com contagens separadas de TRACKING e PAUSED.
+Confirme em cada relatório:
+- Cabeçalho **ENERGY OPS · ARCORE 0.10.21**.
+- Linha **CÂMERA image 1280x720**.
+- Linha de Point Cloud com amostras de TRACKING e PAUSED.
+- Linha **LUZ CÂMERA Y**, agora incluindo contraste σ e gradiente.
 
-Imagens e sensores são processados localmente e não são transmitidos.
+Para comparar melhor, mantenha o mesmo ambiente e a iluminação. Se possível, faça uma rodada com paredes/texturas detalhadas no campo de visão e outra com uma parede lisa, sem alterar a velocidade dos movimentos.
