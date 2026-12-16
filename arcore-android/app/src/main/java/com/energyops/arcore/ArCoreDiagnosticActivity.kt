@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.22
+ * ENERGY OPS ARCore 0.10.23
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.22\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.23\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -110,6 +110,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L,
         "NONE" to 0L, "OUTRA" to 0L
     )
+    // Motivos acumulados durante todo o episódio PAUSED atual; só classificamos ao recuperar TRACKING.
+    private val activeEpisodeReasonFrames = linkedMapOf<String, Long>()
     private val failureEpisodeCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
         "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
@@ -337,7 +339,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // 0.10.22 preserves the 1280x720 camera-load comparison at 30 FPS.
+                // 0.10.23 preserves the 1280x720 camera-load comparison at 30 FPS.
                 // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
@@ -420,6 +422,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
+    }
+
+    // Classifica cada perda pela causa explícita mais frequente ao longo de todos os frames PAUSED.
+    // NONE/OUTRA só vencem quando nenhuma causa explícita foi observada.
+    private fun finalizeLossEpisode() {
+        if (!lossEpisodeOpen) return
+        val dominant = activeEpisodeReasonFrames.entries
+            .filter { it.key != "NONE" && it.key != "OUTRA" }
+            .maxByOrNull { it.value }?.key
+            ?: if ((activeEpisodeReasonFrames["NONE"] ?: 0L) > 0L) "NONE"
+            else if ((activeEpisodeReasonFrames["OUTRA"] ?: 0L) > 0L) "OUTRA" else "NONE"
+        failureEpisodeCounts[dominant] = (failureEpisodeCounts[dominant] ?: 0L) + 1L
+        activeEpisodeReasonFrames.clear()
     }
 
     private fun finalizeActiveLostDuration(nowNanos: Long) {
@@ -640,6 +655,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             currentLostStreak = 0L
             lastTrackingAt = now
             activeFailureReason = "NONE"
+            if (lossEpisodeOpen) finalizeLossEpisode()
             lossEpisodeOpen = false
 
             if (!isValidPose(pose)) {
@@ -777,18 +793,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason = camera.trackingFailureReason.toString()
             val reasonKey = if (failureFrameCounts.containsKey(lastFailureReason)) lastFailureReason else "OUTRA"
             failureFrameCounts[reasonKey] = (failureFrameCounts[reasonKey] ?: 0L) + 1L
+            if (!lossEpisodeOpen) {
+                activeEpisodeReasonFrames.clear()
+                val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
+                val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
+                lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
+                lossEpisodeOpen = true
+            }
+            if (tracking == TrackingState.PAUSED) {
+                activeEpisodeReasonFrames[reasonKey] = (activeEpisodeReasonFrames[reasonKey] ?: 0L) + 1L
+            }
             if (lostStartedAtNanos == 0L) {
-                // Count the ARCore reason once, at the start of the logical loss episode.
-                // A reason change during the same PAUSED interval is not a new episode.
-                if (!lossEpisodeOpen) {
-                    if (tracking == TrackingState.PAUSED) {
-                        failureEpisodeCounts[reasonKey] = (failureEpisodeCounts[reasonKey] ?: 0L) + 1L
-                    }
-                    val episodeSensorState = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).first
-                    val episodeKey = if (lossEpisodeSensorCounts.containsKey(episodeSensorState)) episodeSensorState else "INCONCLUSIVO"
-                    lossEpisodeSensorCounts[episodeKey] = (lossEpisodeSensorCounts[episodeKey] ?: 0L) + 1L
-                    lossEpisodeOpen = true
-                }
                 lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             }
             activeFailureReason = reasonKey
@@ -821,12 +836,22 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             else -> tracking.toString()
         }
         val trackingAge = if (lastTrackingAt > 0L) now - lastTrackingAt else -1L
-        val failureSummary = failureEpisodeCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
-        val dominantExplicitFailure = failureEpisodeCounts.entries
+        // Inclui a perda ainda aberta no retrato diagnóstico, sem fechar/mutar o episódio.
+        val episodeCountsForReport = failureEpisodeCounts.toMutableMap()
+        if (lossEpisodeOpen && activeEpisodeReasonFrames.isNotEmpty()) {
+            val activeDominant = activeEpisodeReasonFrames.entries
+                .filter { it.key != "NONE" && it.key != "OUTRA" }
+                .maxByOrNull { it.value }?.key
+                ?: if ((activeEpisodeReasonFrames["NONE"] ?: 0L) > 0L) "NONE" else "OUTRA"
+            episodeCountsForReport[activeDominant] = (episodeCountsForReport[activeDominant] ?: 0L) + 1L
+        }
+        val failureSummary = episodeCountsForReport.entries.joinToString(" · ") { "${it.key}:${it.value}" }
+        val dominantExplicitFailure = episodeCountsForReport.entries
             .filter { it.key != "NONE" && it.key != "OUTRA" }
             .maxByOrNull { it.value }?.takeIf { it.value > 0L }?.key
-        val dominantFailure = dominantExplicitFailure ?: if ((failureEpisodeCounts["NONE"] ?: 0L) > 0L)
-            "NONE · ARCORE SEM CAUSA EXPLÍCITA" else "SEM DADOS"
+        val dominantFailure = dominantExplicitFailure ?: if ((episodeCountsForReport["NONE"] ?: 0L) > 0L)
+            "NONE · ARCORE SEM CAUSA EXPLÍCITA" else if ((episodeCountsForReport["OUTRA"] ?: 0L) > 0L)
+            "OUTRA · CAUSA NÃO MAPEADA" else "SEM DADOS"
         val failureFrameSummary = failureFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val pausedImuSummary = pausedImuFrameCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val lossEpisodeSensorSummary = lossEpisodeSensorCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
@@ -854,7 +879,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.22\\n" +
+            "ENERGY OPS · ARCORE 0.10.23\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -880,12 +905,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "CAUSA: %s\\n" +
                 "IDADE TRACK: %d ms\\n" +
                 "TRANS: %d · ÚLTIMA: %s\\n" +
-                "FALHA/EP (1 POR PERDA): %s\\n" +
-                "FALHA/FR: %s\\n" +
+                "FALHA/EP (CAUSA PREDOMINANTE): %s\\n" +
+                "FALHA/FR (QUADROS): %s\\n" +
                 "PAUSED/IMU: %s\\n" +
                 "EP PERDA: %d\\n" +
                 "EP/IMU: %s\\n" +
-                "CAUSA EXPLÍCITA TOP: %s\\n" +
+                "CAUSA EXPLÍCITA PREDOMINANTE/EP: %s\\n" +
                 "%s\\n" +
                 "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s\\n" +
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
