@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.19
+ * ENERGY OPS ARCore 0.10.20
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.19\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.20\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -174,7 +174,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lastFeaturePointSampleNanos = 0L
     private var featurePointCount = -1
     private var featurePointMeanConfidence = Double.NaN
-    private var featurePointSampleCount = 0L
+    private var featurePointTrackingSampleCount = 0L
+    private var featurePointPausedSampleCount = 0L
+    private var featurePointTrackingTotal = 0L
+    private var featurePointPausedTotal = 0L
+    private var featurePointTrackingConfidenceSum = 0.0
+    private var featurePointTrackingConfidenceCount = 0L
+    private var featurePointPausedConfidenceSum = 0.0
+    private var featurePointPausedConfidenceCount = 0L
+    private var lastFeaturePointTrackingState = "N/D"
     private var featurePointUnavailableCount = 0L
 
     private lateinit var sensorManager: SensorManager
@@ -311,12 +319,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // Test maximum camera image resolution at 30 FPS first.
-                // Prefer 1920x1080, fall back to 1280x720, then any supported 30 FPS config.
+                // 0.10.20 isolates the 1280x720 camera-load comparison at 30 FPS.
+                // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
-                    it.imageSize.width == 1920 && it.imageSize.height == 1080
-                } ?: supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
+                } ?: supportedConfigs.firstOrNull {
+                    it.imageSize.width == 1920 && it.imageSize.height == 1080
                 } ?: supportedConfigs.firstOrNull()
                 if (preferredConfig != null) {
                     session.cameraConfig = preferredConfig
@@ -336,7 +344,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco CONFIGURADO (%s)\\nSELEÇÃO: 1920x1080 preferida · fallback 1280x720 · OPÇÕES 30FPS (%d): %s",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco CONFIGURADO (%s)\\nSELEÇÃO: 1280x720 preferida · fallback 1920x1080 · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
                     fpsRange.lower, fpsRange.upper, config.focusMode.name, supportedConfigs.size, optionsSummary
                 )
@@ -564,7 +572,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
-        updateFeaturePointCloud(frame)
+        updateFeaturePointCloud(frame, tracking)
         val trackingName = tracking.toString()
         updateTrackingRunMetrics(tracking, android.os.SystemClock.elapsedRealtimeNanos())
         val trackingStateChanged = trackingName != previousTrackingState
@@ -801,7 +809,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.18\\n" +
+            "ENERGY OPS · ARCORE 0.10.20\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -834,7 +842,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "EP/IMU: %s\\n" +
                 "CAUSA EXPLÍCITA TOP: %s\\n" +
                 "%s\\n" +
-                "PONTOS VISUAIS ARCORE: %d · confiança média %s · amostras %d · indisponíveis %d\\n" +
+                "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s\\n" +
+                "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
@@ -866,8 +875,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
-            featurePointCount, if (featurePointMeanConfidence.isFinite()) String.format(Locale.US, "%.2f", featurePointMeanConfidence) else "N/D",
-            featurePointSampleCount, featurePointUnavailableCount,
+            featurePointCount, lastFeaturePointTrackingState,
+            featurePointTrackingSampleCount,
+            if (featurePointTrackingSampleCount > 0) featurePointTrackingTotal.toDouble() / featurePointTrackingSampleCount else 0.0,
+            if (featurePointTrackingConfidenceCount > 0) String.format(Locale.US, "%.2f", featurePointTrackingConfidenceSum / featurePointTrackingConfidenceCount) else "N/D",
+            featurePointPausedSampleCount,
+            if (featurePointPausedSampleCount > 0) featurePointPausedTotal.toDouble() / featurePointPausedSampleCount else 0.0,
+            if (featurePointPausedConfidenceCount > 0) String.format(Locale.US, "%.2f", featurePointPausedConfidenceSum / featurePointPausedConfidenceCount) else "N/D",
+            featurePointUnavailableCount,
             sensor.first, accelText, gyroText, sensorAgeMs,
             if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
             cameraLumaMin, cameraLumaMax,
@@ -1000,7 +1015,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun updateFeaturePointCloud(frame: com.google.ar.core.Frame) {
+    private fun updateFeaturePointCloud(frame: com.google.ar.core.Frame, tracking: TrackingState) {
         val now = android.os.SystemClock.elapsedRealtimeNanos()
         if (lastFeaturePointSampleNanos > 0L && now - lastFeaturePointSampleNanos < 1_000_000_000L) return
         lastFeaturePointSampleNanos = now
@@ -1024,11 +1039,26 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
             }
             featurePointCount = count
-            featurePointMeanConfidence = if (confidenceCount > 0) confidenceSum / confidenceCount else Double.NaN
-            featurePointSampleCount++
+            lastFeaturePointTrackingState = tracking.name
+            val meanConfidence = if (confidenceCount > 0) confidenceSum / confidenceCount else Double.NaN
+            if (tracking == TrackingState.TRACKING) {
+                featurePointTrackingSampleCount++
+                featurePointTrackingTotal += count
+                if (meanConfidence.isFinite()) {
+                    featurePointTrackingConfidenceSum += meanConfidence
+                    featurePointTrackingConfidenceCount++
+                }
+            } else {
+                featurePointPausedSampleCount++
+                featurePointPausedTotal += count
+                if (meanConfidence.isFinite()) {
+                    featurePointPausedConfidenceSum += meanConfidence
+                    featurePointPausedConfidenceCount++
+                }
+            }
         } catch (_: Exception) {
             featurePointCount = -1
-            featurePointMeanConfidence = Double.NaN
+            lastFeaturePointTrackingState = "INDISPONÍVEL"
             featurePointUnavailableCount++
         } finally {
             try { cloud?.release() } catch (_: Exception) {}
