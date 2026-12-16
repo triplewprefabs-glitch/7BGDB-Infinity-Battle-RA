@@ -1,31 +1,27 @@
-# ENERGY OPS ARCore 0.10.21
+# ENERGY OPS ARCore 0.10.22
 
-## Versão 0.10.21 — diagnóstico de contraste e detalhe visual
+## Versão 0.10.22 — diagnóstico de movimento, cadência e nitidez
 
-Esta versão mantém a câmera em **1280×720 a 30 FPS** (fallback 1920×1080), foco AUTO, atualização BLOCKING e os filtros de pose da versão anterior.
+Mantém a câmera em **1280×720 a 30 FPS** (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud e todos os filtros/tolerâncias de pose da 0.10.21.
 
-O diagnóstico de luminosidade foi ampliado. A cada 2 segundos, uma grade esparsa de 32×18 amostras do plano Y da imagem calcula:
-- luminosidade média, mínimo/máximo e percentual de pixels escuros;
-- desvio-padrão da luminosidade (contraste global aproximado);
-- gradiente médio entre amostras vizinhas (indicador aproximado de detalhes/bordas e nitidez).
+Novas medições, sem alterar a decisão de tracking nem a aceitação de poses:
 
-Esses indicadores ajudam a comparar cenas e movimentos, mas **não são uma medição definitiva de motion blur nem uma contagem dos recursos internos do ARCore**. A imagem continua processada localmente; nenhuma imagem ou amostra é transmitida.
+- **Cadência da câmera:** intervalo médio e máximo entre timestamps de quadros, além da contagem de intervalos acima de 50 ms e 100 ms.
+- **Giroscópio por quadro:** média e máximo da velocidade angular observada nos quadros, separados entre TRACKING e PAUSED.
+- **Laplaciano σ²:** indicador adicional de nitidez/detalhe calculado sobre a grade esparsa 32×18 do plano Y.
+- Permanecem luminosidade, contraste, gradiente e Point Cloud.
 
-A amostragem continua esparsa, sem cópia integral da imagem e sem conversão de cor. Não foram alterados filtros, tolerâncias de pose, critérios de relocalização ou parâmetros de rastreamento.
+O Laplaciano e o gradiente são indicadores aproximados: **não medem motion blur de forma definitiva**. A versão não acessa controles privados de exposição/ISO nem abre uma segunda sessão de câmera, para não interferir no ARCore. Nenhuma imagem é armazenada ou transmitida.
 
-## Como testar
+## Protocolo de teste
 
-Faça os três testes na mesma sessão e no mesmo ambiente, sem minimizar o app:
+Na mesma sessão e no mesmo ambiente, sem minimizar o app:
 
-1. Segure o celular parado por 30 segundos e toque em **Copiar parado**.
-2. Caminhe lentamente por 30 segundos e toque em **Copiar caminhando**.
-3. Faça um giro lento de 360° por 30 segundos e toque em **Copiar 360°**.
-4. Use **Copiar os 3 juntos** e envie o relatório completo.
+1. Celular parado por 30 segundos; toque em **Copiar parado**.
+2. Caminhe lentamente por 30 segundos; toque em **Copiar caminhando**.
+3. Faça um giro lento de 360° por 30 segundos; toque em **Copiar 360°**.
+4. Toque em **Copiar os 3 juntos** e envie o relatório.
 
-Confirme em cada relatório:
-- Cabeçalho **ENERGY OPS · ARCORE 0.10.21**.
-- Linha **CÂMERA image 1280x720**.
-- Linha de Point Cloud com amostras de TRACKING e PAUSED.
-- Linha **LUZ CÂMERA Y**, agora incluindo contraste σ e gradiente.
+Depois, se possível, repita caminhada e giro olhando para uma área com textura/detalhes (livros, prateleiras ou parede texturizada), sem alterar a velocidade. Compare com uma parede lisa. Isso ajuda a separar falta de características visuais de interrupções ligadas à cadência/movimento.
 
-Para comparar melhor, mantenha o mesmo ambiente e a iluminação. Se possível, faça uma rodada com paredes/texturas detalhadas no campo de visão e outra com uma parede lisa, sem alterar a velocidade dos movimentos.
+Confirme o cabeçalho **ARCORE 0.10.22** e envie os três diagnósticos completos.
