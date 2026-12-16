@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.19 measures active frame intervals and one cause per logical loss episode.
+# 0.10.19 adds sparse ARCore feature-point cloud diagnostics.
 
 on:
   workflow_dispatch:
