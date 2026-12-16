@@ -1,6 +1,6 @@
-# ENERGY OPS ARCore 0.10.17
+# ENERGY OPS ARCore 0.10.18
 
-## Versão 0.10.17 — tempo ativo por frames e causas por episódio
+## Versão 0.10.18 — tempo ativo por frames e causas por episódio
 
 Esta versão corrige a instrumentação de diagnóstico. Não altera limites de movimento, critérios de recuperação, resolução, foco ou configuração da câmera.
 
@@ -33,4 +33,4 @@ Faça em uma única sessão, sem minimizar o app:
 
 Para comparar com o teste anterior, mantenha o aparelho na mão durante o teste parado. O teste apoiado já mostrou menor aproveitamento de tracking.
 
-A câmera permanece em 1280×720 preferida, foco AUTO, atualização BLOCKING e alvo de 30 FPS. Imagens e sensores são processados localmente.
+A câmera usa filtro de 30 FPS e prioriza 1920×1080; se indisponível, usa 1280×720 e depois a primeira configuração de 30 FPS suportada. Foco AUTO, atualização BLOCKING, demais filtros e critérios de pose permanecem inalterados. O objetivo experimental é verificar se a maior resolução melhora a continuidade do tracking durante caminhada e giro, comparando também o custo em FPS. Imagens e sensores são processados localmente.
