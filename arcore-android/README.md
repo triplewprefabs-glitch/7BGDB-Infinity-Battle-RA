@@ -1,10 +1,10 @@
-# ENERGY OPS ARCore 0.10.22
+# ENERGY OPS ARCore 0.10.23
 
-## Versão 0.10.22 — diagnóstico de movimento, cadência e nitidez
+## Versão 0.10.23 — classificação completa dos episódios de perda
 
 Mantém a câmera em **1280×720 a 30 FPS** (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud e todos os filtros/tolerâncias de pose da 0.10.21.
 
-Novas medições, sem alterar a decisão de tracking nem a aceitação de poses:
+Corrige a classificação de causas: cada episódio PAUSED acumula os motivos observados em todos os seus frames e, ao recuperar TRACKING, é contabilizado uma única vez pela causa explícita mais frequente. `NONE` só é classificado quando nenhuma causa explícita aparece. O relatório também inclui a causa predominante do episódio ainda aberto. A contagem por frame continua separada. Nenhum filtro, tolerância, configuração de câmera ou critério de aceitação de pose foi alterado.\n\nMedições preservadas, sem alterar a decisão de tracking nem a aceitação de poses:
 
 - **Cadência da câmera:** intervalo médio e máximo entre timestamps de quadros, além da contagem de intervalos acima de 50 ms e 100 ms.
 - **Giroscópio por quadro:** média e máximo da velocidade angular observada nos quadros, separados entre TRACKING e PAUSED.
@@ -24,4 +24,4 @@ Na mesma sessão e no mesmo ambiente, sem minimizar o app:
 
 Depois, se possível, repita caminhada e giro olhando para uma área com textura/detalhes (livros, prateleiras ou parede texturizada), sem alterar a velocidade. Compare com uma parede lisa. Isso ajuda a separar falta de características visuais de interrupções ligadas à cadência/movimento.
 
-Confirme o cabeçalho **ARCORE 0.10.22** e envie os três diagnósticos completos.
+Confirme o cabeçalho **ARCORE 0.10.23** e envie os três diagnósticos completos.
