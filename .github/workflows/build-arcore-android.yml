@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.22 compares 1280x720 camera resolution and separates point-cloud samples by tracking state.
+# 0.10.23 compares 1280x720 camera resolution and separates point-cloud samples by tracking state.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.22-debug
+          name: energy-ops-arcore-0.10.23-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
