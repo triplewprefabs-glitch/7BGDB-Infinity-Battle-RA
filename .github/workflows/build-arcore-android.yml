@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.26 adds bounded spatial continuity measurements across tracking interruptions.
+# 0.10.27 compares recovery against the immediately preceding valid raw tracking pose.
 
 on:
   workflow_dispatch:
