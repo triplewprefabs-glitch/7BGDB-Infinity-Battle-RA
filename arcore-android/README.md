@@ -1,42 +1,27 @@
-# ENERGY OPS ARCore 0.10.19
+# ENERGY OPS ARCore 0.10.20
 
-## Versão 0.10.19 — diagnóstico de pontos visuais ARCore
+## Versão 0.10.20 — comparação de resolução e point cloud por estado
 
-Esta versão acrescenta uma amostragem de baixa frequência do point cloud nativo do ARCore: quantidade de pontos e confiança média. A amostragem ocorre uma vez por segundo, libera o recurso após a leitura e não transmite imagens ou pontos. Resolução 1920×1080, foco AUTO, atualização BLOCKING, filtros e critérios de pose permanecem inalterados.
+Esta versão prioriza imagem de câmera **1280×720 a 30 FPS** para comparar carga de processamento com o teste anterior em 1920×1080. Se 1280×720 não estiver disponível, usa 1920×1080 e, por último, a primeira configuração de 30 FPS suportada. A resolução e textura efetivamente selecionadas aparecem no diagnóstico; confirme que a linha CÂMERA image mostra 1280x720 para que o teste seja válido.
 
-A linha **PONTOS VISUAIS ARCORE** mostra a quantidade disponível no último sample, confiança média e contadores de amostras/indisponibilidades. Valor -1 indica que a amostra não pôde ser obtida; zero pontos indica cloud vazio naquele sample. Compare os valores entre parado, caminhada e giro; eles são diagnóstico auxiliar e não um limiar oficial de qualidade do tracking.
+O cabeçalho do diagnóstico agora usa 0.10.20, corrigindo a identificação fixa desatualizada que ainda mostrava 0.10.18.
 
-## Histórico de instrumentação 0.10.18 — tempo ativo por frames e causas por episódio
+A amostragem do Point Cloud continua local e uma vez por segundo, mas agora separa amostras obtidas durante TRACKING e durante PAUSED. O relatório mostra o estado da última amostra, quantidade de amostras, média de pontos e confiança média de cada grupo, além das indisponibilidades. Isso permite verificar se a nuvem vazia aparece também durante TRACKING ou principalmente durante PAUSED. Point Cloud é uma medida auxiliar e não representa todos os recursos internos usados pelo algoritmo de tracking.
 
-Esta versão corrige a instrumentação de diagnóstico. Não altera limites de movimento, critérios de recuperação, resolução, foco ou configuração da câmera.
+**Não foram alterados** filtros de pose, limites de movimento, tolerâncias de recuperação, foco AUTO, atualização BLOCKING ou lógica de relocalização.
 
-### Médias de FPS
+## Como testar
 
-- **FPS CAM / TRACK / ACEITA:** taxas móveis de aproximadamente 1 segundo.
-- **MÉDIA TOTAL:** usa o tempo acumulado entre frames únicos recebidos pela câmera.
-- **MÉDIA DA ETAPA:** usa a mesma base temporal, com baseline separado a cada cópia.
-- O intervalo é interrompido quando o app entra em segundo plano; tempo sem frames nesse período não entra na média.
-- O tempo é medido pelo relógio monotônico do Android entre callbacks de frames, evitando depender de uma estimativa de tempo total desde o primeiro frame.
+Faça os três testes na mesma sessão, sem minimizar o app e, se possível, no mesmo ambiente e com o mesmo aparelho:
 
-### Causas das interrupções
-
-- **FALHA/EP (1 POR PERDA):** registra somente o motivo observado no início de cada episódio lógico de perda.
-- Mudanças de motivo enquanto a mesma interrupção PAUSED continua não criam episódios adicionais.
-- **CAUSA EXPLÍCITA TOP:** mostra o motivo explícito mais frequente. Se o ARCore só reportar NONE, o diagnóstico informa que não houve causa explícita; NONE não é tratado como uma causa técnica.
-- **FALHA/FR:** continua contando cada frame não-TRACKING por motivo, permitindo comparar episódios e frames.
-
-### Continuidade e recuperação
-
-A versão mantém os contadores de sequências TRACKING, pausas, relocalizações, saltos rejeitados, IMU e luminância. Os filtros e limites de movimento permanecem inalterados.
-
-### Como testar
-
-Faça em uma única sessão, sem minimizar o app:
 1. Segure o celular parado por 30 segundos e toque em **Copiar parado**.
-2. Caminhe lentamente por 30 segundos em ambiente bem iluminado e toque em **Copiar caminhando**.
-3. Faça um giro de 360° lento por 30 segundos e toque em **Copiar 360°**.
-4. Use **Copiar os 3 juntos** e envie o texto completo.
+2. Caminhe lentamente por 30 segundos e toque em **Copiar caminhando**.
+3. Faça um giro lento de 360° por 30 segundos e toque em **Copiar 360°**.
+4. Use **Copiar os 3 juntos** e envie o relatório completo.
 
-Para comparar com o teste anterior, mantenha o aparelho na mão durante o teste parado. O teste apoiado já mostrou menor aproveitamento de tracking.
+Antes de comparar, confirme em cada relatório:
+- Cabeçalho **ENERGY OPS · ARCORE 0.10.20**.
+- Linha **CÂMERA image 1280x720** (se mostrar 1920x1080, o aparelho não selecionou a resolução-alvo e a comparação não é equivalente).
+- Linha de Point Cloud com contagens separadas de TRACKING e PAUSED.
 
-A câmera usa filtro de 30 FPS e prioriza 1920×1080; se indisponível, usa 1280×720 e depois a primeira configuração de 30 FPS suportada. Foco AUTO, atualização BLOCKING, demais filtros e critérios de pose permanecem inalterados. O objetivo experimental anterior foi verificar se a maior resolução melhora a continuidade do tracking durante caminhada e giro. Na 0.10.19, a resolução é mantida para isolar a medição de pontos visuais. Imagens e sensores são processados localmente.
+Imagens e sensores são processados localmente e não são transmitidos.
