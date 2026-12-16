@@ -370,7 +370,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // 0.10.24 preserves the 1280x720 camera-load comparison at 30 FPS.
+                // 0.10.26 preserves the 1280x720 camera-load comparison at 30 FPS.
                 // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
@@ -997,6 +997,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n" +
                 "RECUP ESPACIAL: coerentes %d · saltos %d · sem pose %d · sem referência %d\\n" +
                 "RECUP MÉDIAS: pausa %.0f ms · delta %.3f m · rotação %.1f° · máximos %.3f m/%.1f°/%d ms\\n" +
+                "RECUP PENDENTE: %d ms · referência %s\\n" +
                 "RECUP RECENTES (máx. 20): %s\\n\\n" +
                 "MÉDIA TOTAL desde início · pausas excluem app em segundo plano.\\n" +
                 "TESTE: parado 30s; depois caminhe lentamente e gire 360° sem marcador.\\n" +
@@ -1068,6 +1069,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (spatialRecoveryCoherentCount + spatialRecoveryJumpCount > 0)
                 spatialRecoveryRotationSumDegrees / (spatialRecoveryCoherentCount + spatialRecoveryJumpCount) else 0.0,
             spatialRecoveryMaxTranslationMeters, spatialRecoveryMaxRotationDegrees, spatialRecoveryMaxDurationMs,
+            if (pendingRecoveryStartedAtNanos > 0L)
+                ((android.os.SystemClock.elapsedRealtimeNanos() - pendingRecoveryStartedAtNanos) / 1_000_000L).coerceAtLeast(0L) else 0L,
+            if (pendingRecoveryStartedAtNanos > 0L)
+                if (pendingRecoveryReferencePose != null) "SIM" else "NÃO" else "NÃO",
             recentSpatialRecoveries.joinToString(" | ").ifBlank { "N/D" }
         )
     }
@@ -1090,9 +1095,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         } else {
             val translationDelta = distanceBetween(reference, pose)
             val rotationDelta = rotationDeltaDegrees(reference, pose)
+            // Match the existing first-frame fallback (1/60 s) used when no prior
+            // TRACKING timestamp is available; this is diagnostic only.
             val allowedTranslation = max(
                 minimumJumpAllowanceMeters,
-                min(durationMs / 1000.0, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.02
+                min(1.0 / 60.0, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.02
             )
             val rotating = gyroAtRecovery.isFinite() && gyroAtRecovery >= rotationRecoveryGyroThreshold
             val allowedRotation = if (rotating)
