@@ -1007,8 +1007,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         var cloud: com.google.ar.core.PointCloud? = null
         try {
-            cloud = frame.acquirePointCloud()
-            val points = cloud.points.duplicate()
+            val acquiredCloud = frame.acquirePointCloud()
+            cloud = acquiredCloud
+            val points = acquiredCloud.points.duplicate()
             val count = points.remaining() / 4
             var confidenceSum = 0.0
             var confidenceCount = 0
