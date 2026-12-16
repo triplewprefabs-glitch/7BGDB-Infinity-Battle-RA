@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.23
+ * ENERGY OPS ARCore 0.10.24
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.23\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.24\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -113,6 +113,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     // Motivos acumulados durante todo o episódio PAUSED atual; só classificamos ao recuperar TRACKING.
     private val activeEpisodeReasonFrames = linkedMapOf<String, Long>()
     private val failureEpisodeCounts = linkedMapOf(
+        "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
+        "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
+    )
+    // Counts episodes in which each reason appeared at least once; one episode may count in several causes.
+    private val failureEpisodePresenceCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
         "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
     )
@@ -339,7 +344,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // 0.10.23 preserves the 1280x720 camera-load comparison at 30 FPS.
+                // 0.10.24 preserves the 1280x720 camera-load comparison at 30 FPS.
                 // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
@@ -434,6 +439,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             ?: if ((activeEpisodeReasonFrames["NONE"] ?: 0L) > 0L) "NONE"
             else if ((activeEpisodeReasonFrames["OUTRA"] ?: 0L) > 0L) "OUTRA" else "NONE"
         failureEpisodeCounts[dominant] = (failureEpisodeCounts[dominant] ?: 0L) + 1L
+        activeEpisodeReasonFrames.keys.forEach { reason ->
+            failureEpisodePresenceCounts[reason] = (failureEpisodePresenceCounts[reason] ?: 0L) + 1L
+        }
         activeEpisodeReasonFrames.clear()
     }
 
@@ -845,6 +853,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 ?: if ((activeEpisodeReasonFrames["NONE"] ?: 0L) > 0L) "NONE" else "OUTRA"
             episodeCountsForReport[activeDominant] = (episodeCountsForReport[activeDominant] ?: 0L) + 1L
         }
+        val presenceCountsForReport = failureEpisodePresenceCounts.toMutableMap()
+        if (lossEpisodeOpen) {
+            activeEpisodeReasonFrames.keys.forEach { reason ->
+                presenceCountsForReport[reason] = (presenceCountsForReport[reason] ?: 0L) + 1L
+            }
+        }
+        val failurePresenceSummary = presenceCountsForReport.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val failureSummary = episodeCountsForReport.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val dominantExplicitFailure = episodeCountsForReport.entries
             .filter { it.key != "NONE" && it.key != "OUTRA" }
@@ -879,7 +894,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.23\\n" +
+            "ENERGY OPS · ARCORE 0.10.24\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -906,6 +921,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "IDADE TRACK: %d ms\\n" +
                 "TRANS: %d · ÚLTIMA: %s\\n" +
                 "FALHA/EP (CAUSA PREDOMINANTE): %s\\n" +
+                "EP/CAUSA (PRESENÇA, PODE SOMAR MAIS QUE EP): %s\\n" +
                 "FALHA/FR (QUADROS): %s\\n" +
                 "PAUSED/IMU: %s\\n" +
                 "EP PERDA: %d\\n" +
@@ -947,7 +963,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastAppPausedDurationMs, maxAppPausedDurationMs, totalAppPausedDurationMs,
             lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
-            failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
+            failureSummary, failurePresenceSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
             featurePointCount, lastFeaturePointTrackingState,
             featurePointTrackingSampleCount,
             if (featurePointTrackingSampleCount > 0) featurePointTrackingTotal.toDouble() / featurePointTrackingSampleCount else 0.0,
