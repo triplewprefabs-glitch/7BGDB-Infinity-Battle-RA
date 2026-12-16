@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.20
+ * ENERGY OPS ARCore 0.10.21
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.20\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.21\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -168,6 +168,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraLumaMin = -1
     private var cameraLumaMax = -1
     private var cameraDarkPixelPercent = Double.NaN
+    private var cameraLumaStdDev = Double.NaN
+    private var cameraLumaGradientMean = Double.NaN
     private var cameraLumaSampleCount = 0L
     private var cameraLumaUnavailableCount = 0L
     // ARCore feature-point cloud sampled sparsely to diagnose visual feature availability.
@@ -319,7 +321,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // 0.10.20 isolates the 1280x720 camera-load comparison at 30 FPS.
+                // 0.10.21 isolates the 1280x720 camera-load comparison at 30 FPS.
                 // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
@@ -809,7 +811,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.20\\n" +
+            "ENERGY OPS · ARCORE 0.10.21\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -845,7 +847,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s\\n" +
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
-                "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
+                "LUZ CÂMERA Y: média %s · min/max %d/%d · escuros %s%% · contraste σ %s · gradiente %s · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
                 "MÉDIA TOTAL desde início · pausas excluem app em segundo plano.\\n" +
@@ -887,6 +889,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
             cameraLumaMin, cameraLumaMax,
             if (cameraDarkPixelPercent.isFinite()) String.format(Locale.US, "%.1f", cameraDarkPixelPercent) else "N/D",
+            if (cameraLumaStdDev.isFinite()) String.format(Locale.US, "%.1f", cameraLumaStdDev) else "N/D",
+            if (cameraLumaGradientMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaGradientMean) else "N/D",
             cameraLumaSampleCount, cameraLumaUnavailableCount,
             stationarySuppressedFrames, stationarySuppressedMeters, extremeDeltaCount,
             nearLimitRejectedCount, maxNearLimitRejectedMeters, maxAllowedDeltaMeters
@@ -978,20 +982,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 cameraLumaUnavailableCount++
                 return
             }
-            var sum = 0L
+
+            // 32x18 sparse Y-plane grid, sampled every 2 s. No image copy or color conversion.
+            // Luma standard deviation estimates scene contrast; adjacent-pixel gradients
+            // provide a coarse detail/sharpness indicator, not a definitive blur detector.
+            val gridWidth = 32
+            val gridHeight = 18
+            val values = IntArray(gridWidth * gridHeight)
+            var sum = 0.0
+            var sumSquares = 0.0
             var minValue = 255
             var maxValue = 0
             var darkCount = 0
             var samples = 0
-            // 6x4 points, sampled every 2 s; no image copy or color conversion.
-            for (gy in 0 until 4) {
-                val y = ((gy * (height - 1)) / 3).coerceAtLeast(0)
-                for (gx in 0 until 6) {
-                    val x = ((gx * (width - 1)) / 5).coerceAtLeast(0)
+
+            for (gy in 0 until gridHeight) {
+                val y = ((gy * (height - 1)) / (gridHeight - 1)).coerceAtLeast(0)
+                for (gx in 0 until gridWidth) {
+                    val x = ((gx * (width - 1)) / (gridWidth - 1)).coerceAtLeast(0)
                     val index = y * rowStride + x * pixelStride
-                    if (index < buffer.limit()) {
+                    if (index >= 0 && index < buffer.limit()) {
                         val value = buffer.get(index).toInt() and 0xFF
+                        values[gy * gridWidth + gx] = value
                         sum += value
+                        sumSquares += value.toDouble() * value
                         if (value < minValue) minValue = value
                         if (value > maxValue) maxValue = value
                         if (value < 45) darkCount++
@@ -999,8 +1013,29 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     }
                 }
             }
+
             if (samples > 0) {
-                cameraLumaMean = sum.toDouble() / samples
+                var gradientSum = 0.0
+                var gradientPairs = 0
+                for (gy in 0 until gridHeight) {
+                    for (gx in 0 until gridWidth) {
+                        val index = gy * gridWidth + gx
+                        val value = values[index]
+                        if (gx > 0) {
+                            gradientSum += abs(value - values[index - 1])
+                            gradientPairs++
+                        }
+                        if (gy > 0) {
+                            gradientSum += abs(value - values[index - gridWidth])
+                            gradientPairs++
+                        }
+                    }
+                }
+                cameraLumaMean = sum / samples
+                cameraLumaStdDev = kotlin.math.sqrt(
+                    (sumSquares / samples - cameraLumaMean * cameraLumaMean).coerceAtLeast(0.0)
+                )
+                cameraLumaGradientMean = if (gradientPairs > 0) gradientSum / gradientPairs else Double.NaN
                 cameraLumaMin = minValue
                 cameraLumaMax = maxValue
                 cameraDarkPixelPercent = darkCount * 100.0 / samples
