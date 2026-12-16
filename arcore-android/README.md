@@ -1,4 +1,32 @@
-# ENERGY OPS ARCore 0.10.25
+# ENERGY OPS ARCore 0.10.26
+
+## Versão 0.10.26 — continuidade espacial após perda de tracking
+
+Mantém integralmente a configuração da câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.25.
+
+Acrescenta diagnóstico passivo de cada interrupção TRACKING:
+- Guarda a última pose confiável imediatamente antes da perda e compara com a primeira pose válida após a recuperação, no mesmo referencial local da sessão ARCore.
+- Mede duração da interrupção, deslocamento em metros e diferença angular em graus.
+- Classifica a continuidade como COERENTE ou SALTO usando os limites já existentes de deslocamento e rotação. A classificação é apenas diagnóstica e não altera a aceitação de pose.
+- Registra se a primeira pose válida foi aceita como nova baseline; se não houver pose válida, registra SEM_POSE_VÁLIDA. Também distingue ausência de referência anterior.
+- Associa à recuperação a leitura do giroscópio e a contagem de pontos da Point Cloud disponíveis naquele quadro.
+- Mantém as últimas 20 recuperações e totais, médias e máximos acumulados.
+
+A pausa do aplicativo Android não é tratada como perda espacial: a referência pendente é limpa no ciclo de vida para não comparar sessões distintas. Nenhuma imagem é armazenada ou transmitida.
+
+## Protocolo de teste 0.10.26
+
+Na mesma sessão e no mesmo ambiente, sem minimizar o app:
+1. Celular parado por 30 segundos; toque em **Copiar parado**.
+2. Caminhe lentamente por 30 segundos; toque em **Copiar caminhando**.
+3. Faça um giro lento de 360° por 30 segundos; toque em **Copiar 360°**.
+4. Toque em **Copiar os 3 juntos** e envie o relatório completo.
+
+Confira o cabeçalho **ARCORE 0.10.26** e principalmente:
+- **RECUP ESPACIAL**: quantidade de recuperações coerentes, saltos, sem pose e sem referência.
+- **RECUP MÉDIAS**: tempo, deslocamento e rotação médios; máximos observados.
+- **RECUP RECENTES**: até 20 medições individuais, incluindo gyro e Point Cloud.
+- **RECUP PENDENTE**: indica se houve uma recuperação ainda sem primeira pose válida no momento da cópia.
 
 ## Versão 0.10.25 — diagnóstico de duração e sequência do tracking
 
