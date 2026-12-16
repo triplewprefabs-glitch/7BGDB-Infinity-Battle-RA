@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.21
+ * ENERGY OPS ARCore 0.10.22
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.21\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.22\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -170,8 +170,24 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraDarkPixelPercent = Double.NaN
     private var cameraLumaStdDev = Double.NaN
     private var cameraLumaGradientMean = Double.NaN
+    private var cameraLaplacianVariance = Double.NaN
     private var cameraLumaSampleCount = 0L
     private var cameraLumaUnavailableCount = 0L
+    private var lastCameraIntervalTimestampNanos = 0L
+    private var cameraIntervalSumMs = 0.0
+    private var cameraIntervalCount = 0L
+    private var cameraIntervalMaxMs = 0.0
+    private var cameraIntervalsOver50Ms = 0L
+    private var cameraIntervalsOver100Ms = 0L
+    private var frameGyroSampleCount = 0L
+    private var frameGyroSum = 0.0
+    private var frameGyroMax = 0.0
+    private var trackingGyroSampleCount = 0L
+    private var trackingGyroSum = 0.0
+    private var trackingGyroMax = 0.0
+    private var pausedGyroSampleCount = 0L
+    private var pausedGyroSum = 0.0
+    private var pausedGyroMax = 0.0
     // ARCore feature-point cloud sampled sparsely to diagnose visual feature availability.
     private var lastFeaturePointSampleNanos = 0L
     private var featurePointCount = -1
@@ -321,7 +337,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
-                // 0.10.21 isolates the 1280x720 camera-load comparison at 30 FPS.
+                // 0.10.22 preserves the 1280x720 camera-load comparison at 30 FPS.
                 // Fall back to 1920x1080 only when 1280x720 is unavailable.
                 val preferredConfig = supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
@@ -523,6 +539,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (cameraFrameTimestamp <= 0L || cameraFrameTimestamp == lastFrameNanos) return
 
             lastFrameNanos = cameraFrameTimestamp
+            if (lastCameraIntervalTimestampNanos > 0L && cameraFrameTimestamp > lastCameraIntervalTimestampNanos) {
+                val intervalMs = (cameraFrameTimestamp - lastCameraIntervalTimestampNanos) / 1_000_000.0
+                cameraIntervalSumMs += intervalMs
+                cameraIntervalCount++
+                if (intervalMs > cameraIntervalMaxMs) cameraIntervalMaxMs = intervalMs
+                if (intervalMs > 50.0) cameraIntervalsOver50Ms++
+                if (intervalMs > 100.0) cameraIntervalsOver100Ms++
+            }
+            lastCameraIntervalTimestampNanos = cameraFrameTimestamp
             frameCount++
             val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
             if (firstFrameAtNanos == 0L) firstFrameAtNanos = frameNowNanos
@@ -543,6 +568,23 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
         } catch (e: Exception) {
             setStatus("ERRO NO FRAME ARCORE: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun recordFrameGyroSample(tracking: TrackingState) {
+        val gyro = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos()).third
+        if (!gyro.isFinite()) return
+        frameGyroSampleCount++
+        frameGyroSum += gyro
+        if (gyro > frameGyroMax) frameGyroMax = gyro
+        if (tracking == TrackingState.TRACKING) {
+            trackingGyroSampleCount++
+            trackingGyroSum += gyro
+            if (gyro > trackingGyroMax) trackingGyroMax = gyro
+        } else {
+            pausedGyroSampleCount++
+            pausedGyroSum += gyro
+            if (gyro > pausedGyroMax) pausedGyroMax = gyro
         }
     }
 
@@ -575,6 +617,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
         updateFeaturePointCloud(frame, tracking)
+        recordFrameGyroSample(tracking)
         val trackingName = tracking.toString()
         updateTrackingRunMetrics(tracking, android.os.SystemClock.elapsedRealtimeNanos())
         val trackingStateChanged = trackingName != previousTrackingState
@@ -811,7 +854,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.21\\n" +
+            "ENERGY OPS · ARCORE 0.10.22\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -847,6 +890,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s\\n" +
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
+                "CADÊNCIA CÂMERA: intervalo médio %s ms · máx. %s ms · >50ms:%d · >100ms:%d\\n" +
+                "GIRO POR FRAME: média/máx %s/%s rad/s · TRACKING %s/%s · PAUSED %s/%s\\n" +
                 "LUZ CÂMERA Y: média %s · min/max %d/%d · escuros %s%% · contraste σ %s · gradiente %s · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n\\n" +
@@ -886,6 +932,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (featurePointPausedConfidenceCount > 0) String.format(Locale.US, "%.2f", featurePointPausedConfidenceSum / featurePointPausedConfidenceCount) else "N/D",
             featurePointUnavailableCount,
             sensor.first, accelText, gyroText, sensorAgeMs,
+            if (cameraLaplacianVariance.isFinite()) String.format(Locale.US, "%.1f", cameraLaplacianVariance) else "N/D",
+            if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalSumMs / cameraIntervalCount) else "N/D",
+            if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalMaxMs) else "N/D",
+            cameraIntervalsOver50Ms, cameraIntervalsOver100Ms,
+            if (frameGyroSampleCount > 0) String.format(Locale.US, "%.3f", frameGyroSum / frameGyroSampleCount) else "N/D",
+            if (frameGyroSampleCount > 0) String.format(Locale.US, "%.3f", frameGyroMax) else "N/D",
+            if (trackingGyroSampleCount > 0) String.format(Locale.US, "%.3f", trackingGyroSum / trackingGyroSampleCount) else "N/D",
+            if (trackingGyroSampleCount > 0) String.format(Locale.US, "%.3f", trackingGyroMax) else "N/D",
+            if (pausedGyroSampleCount > 0) String.format(Locale.US, "%.3f", pausedGyroSum / pausedGyroSampleCount) else "N/D",
+            if (pausedGyroSampleCount > 0) String.format(Locale.US, "%.3f", pausedGyroMax) else "N/D",
             if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
             cameraLumaMin, cameraLumaMax,
             if (cameraDarkPixelPercent.isFinite()) String.format(Locale.US, "%.1f", cameraDarkPixelPercent) else "N/D",
@@ -1017,6 +1073,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (samples > 0) {
                 var gradientSum = 0.0
                 var gradientPairs = 0
+                var laplacianSum = 0.0
+                var laplacianSquares = 0.0
+                var laplacianCount = 0
                 for (gy in 0 until gridHeight) {
                     for (gx in 0 until gridWidth) {
                         val index = gy * gridWidth + gx
@@ -1031,6 +1090,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         }
                     }
                 }
+                for (gy in 1 until gridHeight - 1) {
+                    for (gx in 1 until gridWidth - 1) {
+                        val index = gy * gridWidth + gx
+                        val laplacian = (values[index - 1] + values[index + 1] + values[index - gridWidth] + values[index + gridWidth] - 4 * values[index]).toDouble()
+                        laplacianSum += laplacian
+                        laplacianSquares += laplacian * laplacian
+                        laplacianCount++
+                    }
+                }
+                cameraLaplacianVariance = if (laplacianCount > 0) {
+                    val meanLaplacian = laplacianSum / laplacianCount
+                    (laplacianSquares / laplacianCount - meanLaplacian * meanLaplacian).coerceAtLeast(0.0)
+                } else Double.NaN
                 cameraLumaMean = sum / samples
                 cameraLumaStdDev = kotlin.math.sqrt(
                     (sumSquares / samples - cameraLumaMean * cameraLumaMean).coerceAtLeast(0.0)
