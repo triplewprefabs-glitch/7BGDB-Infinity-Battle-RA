@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.26
+ * ENERGY OPS ARCore 0.10.27
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.26\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.27\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -238,8 +238,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var maxAllowedDeltaMeters = 0.0
     // Diagnóstico de continuidade entre a última pose confiável e a primeira pose após cada perda.
     // A referência permanece no mesmo referencial local da sessão ARCore; não altera os filtros.
+    private var lastObservedTrackingPose: Pose? = null
+    private var lastObservedTrackingFrameTimestampNanos = 0L
     private var pendingRecoveryStartedAtNanos = 0L
     private var pendingRecoveryReferencePose: Pose? = null
+    private var pendingRecoveryReferenceTimestampNanos = 0L
     private var pendingRecoverySawTracking = false
     private val recentSpatialRecoveries = ArrayList<String>(20)
     private var spatialRecoveryCoherentCount = 0L
@@ -442,7 +445,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         recoveryCandidateFrames = 0
         pendingRecoveryStartedAtNanos = 0L
         pendingRecoveryReferencePose = null
+        pendingRecoveryReferenceTimestampNanos = 0L
         pendingRecoverySawTracking = false
+        lastObservedTrackingPose = null
+        lastObservedTrackingFrameTimestampNanos = 0L
         lastTrackingFrameNanos = 0L
         currentLostStreak = 0L
         trustedNetX = 0.0
@@ -694,7 +700,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 recordSpatialRecoveryWithoutPose(frameNowNanos, "SEM_POSE_VÁLIDA")
             }
             pendingRecoveryStartedAtNanos = frameNowNanos
-            pendingRecoveryReferencePose = lastTrustedPose
+            pendingRecoveryReferencePose = lastObservedTrackingPose
+            pendingRecoveryReferenceTimestampNanos = lastObservedTrackingFrameTimestampNanos
             pendingRecoverySawTracking = false
         } else if (priorTrackingName != TrackingState.TRACKING.toString() &&
             tracking == TrackingState.TRACKING && pendingRecoveryStartedAtNanos > 0L
@@ -727,8 +734,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 recoveryCandidateFrames = 0
             } else {
                 if (pendingRecoveryStartedAtNanos > 0L) {
-                    recordSpatialRecoveryPose(pose, frameNowNanos)
+                    recordSpatialRecoveryPose(pose, frameNowNanos, frameTimestampNanos)
                 }
+                // Snapshot every valid raw TRACKING pose, even if the movement filter rejects it.
+                // This prevents a stale accepted pose from being mistaken for the immediate pre-loss reference.
+                lastObservedTrackingPose = pose
+                lastObservedTrackingFrameTimestampNanos = frameTimestampNanos
                 val old = previousPose
                 if (old == null) {
                     previousPose = pose
@@ -1077,11 +1088,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         )
     }
 
-    private fun recordSpatialRecoveryPose(pose: Pose, nowNanos: Long) {
+    private fun recordSpatialRecoveryPose(pose: Pose, nowNanos: Long, frameTimestampNanos: Long) {
         val startedAt = pendingRecoveryStartedAtNanos
         if (startedAt <= 0L) return
         val durationMs = ((nowNanos - startedAt) / 1_000_000L).coerceAtLeast(0L)
         val reference = pendingRecoveryReferencePose
+        val referenceAgeMs = if (pendingRecoveryReferenceTimestampNanos > 0L && frameTimestampNanos > pendingRecoveryReferenceTimestampNanos)
+            ((frameTimestampNanos - pendingRecoveryReferenceTimestampNanos) / 1_000_000L).coerceAtLeast(0L)
+        else durationMs
         val gyroAtRecovery = sensorSnapshot(nowNanos).third
         val pointCountAtRecovery = featurePointCount
         if (reference == null) {
@@ -1095,11 +1109,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         } else {
             val translationDelta = distanceBetween(reference, pose)
             val rotationDelta = rotationDeltaDegrees(reference, pose)
-            // Match the existing first-frame fallback (1/60 s) used when no prior
-            // TRACKING timestamp is available; this is diagnostic only.
+            // Allow plausible physical motion over the age of the immediately preceding
+            // valid raw TRACKING frame (capped at 500 ms). This is diagnostic only.
             val allowedTranslation = max(
                 minimumJumpAllowanceMeters,
-                min(1.0 / 60.0, 0.10) * maximumPlausibleSpeedMetersPerSecond + 0.02
+                min(referenceAgeMs / 1000.0, 0.50) * maximumPlausibleSpeedMetersPerSecond + 0.02
             )
             val rotating = gyroAtRecovery.isFinite() && gyroAtRecovery >= rotationRecoveryGyroThreshold
             val allowedRotation = if (rotating)
@@ -1117,14 +1131,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (durationMs > spatialRecoveryMaxDurationMs) spatialRecoveryMaxDurationMs = durationMs
             appendSpatialRecovery(String.format(
                 Locale.US,
-                "%dms · Δ %.3fm/%.1f° · lim %.3fm/%.0f° · gyro %s · pts %d · %s · BASELINE_ACEITA",
-                durationMs, translationDelta, rotationDelta, allowedTranslation, allowedRotation,
+                "pausa %dms · ref %dms · Δ %.3fm/%.1f° · lim %.3fm/%.0f° · gyro %s · pts %d · %s · BASELINE_BRUTA",
+                durationMs, referenceAgeMs, translationDelta, rotationDelta, allowedTranslation, allowedRotation,
                 if (gyroAtRecovery.isFinite()) String.format(Locale.US, "%.3f", gyroAtRecovery) else "N/D",
                 pointCountAtRecovery, if (coherent) "COERENTE" else "SALTO"
             ))
         }
         pendingRecoveryStartedAtNanos = 0L
         pendingRecoveryReferencePose = null
+        pendingRecoveryReferenceTimestampNanos = 0L
         pendingRecoverySawTracking = false
     }
 
@@ -1135,6 +1150,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         appendSpatialRecovery(durationMs.toString() + "ms · Δ N/D · " + reason)
         pendingRecoveryStartedAtNanos = 0L
         pendingRecoveryReferencePose = null
+        pendingRecoveryReferenceTimestampNanos = 0L
         pendingRecoverySawTracking = false
     }
 
