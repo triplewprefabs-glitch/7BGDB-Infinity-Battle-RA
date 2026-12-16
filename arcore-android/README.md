@@ -1,4 +1,16 @@
-# ENERGY OPS ARCore 0.10.24
+# ENERGY OPS ARCore 0.10.25
+
+## Versão 0.10.25 — diagnóstico de duração e sequência do tracking
+
+Mantém integralmente a câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.24.
+
+Acrescenta diagnóstico sem interferir na decisão do ARCore:
+- Histograma de duração das sequências TRACKING e PAUSED em quadros: 1, 2–3, 4–10 e mais de 10.
+- Média e máximo de quadros por sequência, além das durações em milissegundos já existentes.
+- Histórico circular das últimas 20 transições de estado, com tempo relativo desde o início da sessão.
+- A contagem de transições e os motivos de falha por episódio/frame continuam separados.
+
+As métricas de sequência são fechadas quando ocorre a transição seguinte; uma sequência ainda em andamento aparece nos campos de duração atual e não entra no histograma até terminar. O histórico guarda somente 20 transições para limitar memória.
 
 ## Versão 0.10.24 — classificação completa dos episódios de perda
 
@@ -24,4 +36,4 @@ Na mesma sessão e no mesmo ambiente, sem minimizar o app:
 
 Depois, se possível, repita caminhada e giro olhando para uma área com textura/detalhes (livros, prateleiras ou parede texturizada), sem alterar a velocidade. Compare com uma parede lisa. Isso ajuda a separar falta de características visuais de interrupções ligadas à cadência/movimento.
 
-Confirme o cabeçalho **ARCORE 0.10.24** e envie os três diagnósticos completos.
+Confirme o cabeçalho **ARCORE 0.10.25** e envie os três diagnósticos completos.
