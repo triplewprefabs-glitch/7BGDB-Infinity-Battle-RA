@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.18
+ * ENERGY OPS ARCore 0.10.19
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.18\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.19\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -170,6 +170,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraDarkPixelPercent = Double.NaN
     private var cameraLumaSampleCount = 0L
     private var cameraLumaUnavailableCount = 0L
+    // ARCore feature-point cloud sampled sparsely to diagnose visual feature availability.
+    private var lastFeaturePointSampleNanos = 0L
+    private var featurePointCount = -1
+    private var featurePointMeanConfidence = Double.NaN
+    private var featurePointSampleCount = 0L
+    private var featurePointUnavailableCount = 0L
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
@@ -558,6 +564,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
+        updateFeaturePointCloud(frame)
         val trackingName = tracking.toString()
         updateTrackingRunMetrics(tracking, android.os.SystemClock.elapsedRealtimeNanos())
         val trackingStateChanged = trackingName != previousTrackingState
@@ -827,6 +834,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "EP/IMU: %s\\n" +
                 "CAUSA EXPLÍCITA TOP: %s\\n" +
                 "%s\\n" +
+                "PONTOS VISUAIS ARCORE: %d · confiança média %s · amostras %d · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "LUZ CÂMERA Y: média %s · min/max %d/%d · pixels escuros %s%% · amostras %d · indisponíveis %d\\n" +
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
@@ -858,6 +866,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
+            featurePointCount, if (featurePointMeanConfidence.isFinite()) String.format(Locale.US, "%.2f", featurePointMeanConfidence) else "N/D",
+            featurePointSampleCount, featurePointUnavailableCount,
             sensor.first, accelText, gyroText, sensorAgeMs,
             if (cameraLumaMean.isFinite()) String.format(Locale.US, "%.1f", cameraLumaMean) else "N/D",
             cameraLumaMin, cameraLumaMax,
@@ -987,6 +997,40 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             cameraLumaUnavailableCount++
         } finally {
             try { image?.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun updateFeaturePointCloud(frame: com.google.ar.core.Frame) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        if (lastFeaturePointSampleNanos > 0L && now - lastFeaturePointSampleNanos < 1_000_000_000L) return
+        lastFeaturePointSampleNanos = now
+
+        var cloud: com.google.ar.core.PointCloud? = null
+        try {
+            cloud = frame.acquirePointCloud()
+            val points = cloud.points.duplicate()
+            val count = points.remaining() / 4
+            var confidenceSum = 0.0
+            var confidenceCount = 0
+            while (points.remaining() >= 4) {
+                points.get()
+                points.get()
+                points.get()
+                val confidence = points.get().toDouble()
+                if (confidence.isFinite()) {
+                    confidenceSum += confidence
+                    confidenceCount++
+                }
+            }
+            featurePointCount = count
+            featurePointMeanConfidence = if (confidenceCount > 0) confidenceSum / confidenceCount else Double.NaN
+            featurePointSampleCount++
+        } catch (_: Exception) {
+            featurePointCount = -1
+            featurePointMeanConfidence = Double.NaN
+            featurePointUnavailableCount++
+        } finally {
+            try { cloud?.release() } catch (_: Exception) {}
         }
     }
 
