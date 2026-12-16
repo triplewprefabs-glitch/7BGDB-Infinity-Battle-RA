@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.17
+ * ENERGY OPS ARCore 0.10.18
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.17\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.18\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -305,7 +305,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30)
                 }
                 val supportedConfigs = session.getSupportedCameraConfigs(cameraFilter)
+                // Test maximum camera image resolution at 30 FPS first.
+                // Prefer 1920x1080, fall back to 1280x720, then any supported 30 FPS config.
                 val preferredConfig = supportedConfigs.firstOrNull {
+                    it.imageSize.width == 1920 && it.imageSize.height == 1080
+                } ?: supportedConfigs.firstOrNull {
                     it.imageSize.width == 1280 && it.imageSize.height == 720
                 } ?: supportedConfigs.firstOrNull()
                 if (preferredConfig != null) {
@@ -326,7 +330,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }.ifBlank { "N/D" }
                 cameraConfigSummary = String.format(
                     Locale.US,
-                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco CONFIGURADO (%s)\\nSELEÇÃO: 1280x720 preferida · OPÇÕES 30FPS (%d): %s",
+                    "CÂMERA image %dx%d · texture %dx%d · FPS %d-%d · foco CONFIGURADO (%s)\\nSELEÇÃO: 1920x1080 preferida · fallback 1280x720 · OPÇÕES 30FPS (%d): %s",
                     image.width, image.height, texture.width, texture.height,
                     fpsRange.lower, fpsRange.upper, config.focusMode.name, supportedConfigs.size, optionsSummary
                 )
@@ -790,7 +794,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.17\\n" +
+            "ENERGY OPS · ARCORE 0.10.18\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
