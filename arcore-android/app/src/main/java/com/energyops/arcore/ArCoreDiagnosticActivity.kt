@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.24
+ * ENERGY OPS ARCore 0.10.25
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -104,6 +104,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var activeFailureReason = "NONE"
     private var trackingTransitionCount = 0L
     private var lastTrackingTransition = "INICIAL"
+    // Fixed-size diagnostic history; entries are relative to the first camera frame.
+    private val recentStateTransitions = ArrayList<String>(20)
     private var cameraConfigSummary = "CÂMERA: aguardando configuração"
     private val failureFrameCounts = linkedMapOf(
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
@@ -160,11 +162,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var totalTrackingRunMs = 0L
     private var maxTrackingRunMs = 0L
     private var trackingRunCount = 0L
+    private var trackingRunFrames = 0L
+    private var trackingRunFrameBuckets = linkedMapOf("1" to 0L, "2-3" to 0L, "4-10" to 0L, ">10" to 0L)
+    private var trackingRunFramesTotal = 0L
+    private var trackingRunFramesMax = 0L
     private var pausedRunStartedAtNanos = 0L
     private var currentPausedRunMs = 0L
     private var totalPausedRunMs = 0L
     private var maxPausedRunMs = 0L
     private var pausedRunCount = 0L
+    private var pausedRunFrames = 0L
+    private var pausedRunFrameBuckets = linkedMapOf("1" to 0L, "2-3" to 0L, "4-10" to 0L, ">10" to 0L)
+    private var pausedRunFramesTotal = 0L
+    private var pausedRunFramesMax = 0L
     private var pausedUnder100Ms = 0L
     private var paused100To300Ms = 0L
     private var paused300To1000Ms = 0L
@@ -648,6 +658,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingTransitionCount++
             lastTrackingTransition = "$previousTrackingState->$trackingName"
             previousTrackingState = trackingName
+            val elapsedFromStart = if (firstFrameAtNanos > 0L)
+                (android.os.SystemClock.elapsedRealtimeNanos() - firstFrameAtNanos).coerceAtLeast(0L) / 1_000_000_000.0
+                else 0.0
+            recentStateTransitions.add(String.format(
+                Locale.US, "+%.1fs %s", elapsedFromStart, lastTrackingTransition
+            ))
+            if (recentStateTransitions.size > 20) recentStateTransitions.removeAt(0)
         }
         val pose = camera.pose
         val t = pose.translation
@@ -894,7 +911,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.24\\n" +
+            "ENERGY OPS · ARCORE 0.10.25\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -902,6 +919,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
                 "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
                 "PAUSAS ms: <=100:%d · 101-300:%d · 301-1000:%d · >1000:%d\\n" +
+                "PAUSA/FRAMES (1 · 2-3 · 4-10 · >10): %s · média %.2f · máx. %d\\n" +
+                "TRACK/FRAMES (1 · 2-3 · 4-10 · >10): %s · média %.2f · máx. %d\\n" +
+                "TRANSIÇÕES RECENTES (máx. 20): %s\\n" +
                 "TEMPO ACUM. TRACK/PAUSA: %d/%d s\\n" +
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
@@ -946,6 +966,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             currentTrackingRunMs, maxTrackingRunMs, trackingRunCount,
             currentPausedRunMs, maxPausedRunMs, pausedRunCount,
             pausedUnder100Ms, paused100To300Ms, paused300To1000Ms, pausedOver1000Ms,
+            pausedRunFrameBuckets.entries.joinToString(" · ") { "${it.key}:${it.value}" },
+            if (pausedRunCount > 0) pausedRunFramesTotal.toDouble() / pausedRunCount else 0.0,
+            pausedRunFramesMax,
+            trackingRunFrameBuckets.entries.joinToString(" · ") { "${it.key}:${it.value}" },
+            if (trackingRunCount > 0) trackingRunFramesTotal.toDouble() / trackingRunCount else 0.0,
+            trackingRunFramesMax,
+            recentStateTransitions.joinToString(" | ").ifBlank { "N/D" },
             (totalTrackingRunMs + currentTrackingRunMs) / 1000L,
             (totalPausedRunMs + currentPausedRunMs) / 1000L,
             rawX, rawY, rawZ,
@@ -1001,6 +1028,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 trackingRunStartedAtNanos = nowNanos
                 trackingRunCount++
             }
+            trackingRunFrames++
             currentTrackingRunMs = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         } else {
             if (trackingRunStartedAtNanos > 0L) finalizeTrackingRun(nowNanos)
@@ -1008,6 +1036,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 pausedRunStartedAtNanos = nowNanos
                 pausedRunCount++
             }
+            pausedRunFrames++
             currentPausedRunMs = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         }
     }
@@ -1017,6 +1046,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val duration = ((nowNanos - trackingRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         totalTrackingRunMs += duration
         if (duration > maxTrackingRunMs) maxTrackingRunMs = duration
+        trackingRunFramesTotal += trackingRunFrames
+        if (trackingRunFrames > trackingRunFramesMax) trackingRunFramesMax = trackingRunFrames
+        val frameBucket = when {
+            trackingRunFrames <= 1L -> "1"
+            trackingRunFrames <= 3L -> "2-3"
+            trackingRunFrames <= 10L -> "4-10"
+            else -> ">10"
+        }
+        trackingRunFrameBuckets[frameBucket] = (trackingRunFrameBuckets[frameBucket] ?: 0L) + 1L
+        trackingRunFrames = 0L
         currentTrackingRunMs = 0L
         trackingRunStartedAtNanos = 0L
     }
@@ -1026,6 +1065,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val duration = ((nowNanos - pausedRunStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
         totalPausedRunMs += duration
         if (duration > maxPausedRunMs) maxPausedRunMs = duration
+        pausedRunFramesTotal += pausedRunFrames
+        if (pausedRunFrames > pausedRunFramesMax) pausedRunFramesMax = pausedRunFrames
+        val frameBucket = when {
+            pausedRunFrames <= 1L -> "1"
+            pausedRunFrames <= 3L -> "2-3"
+            pausedRunFrames <= 10L -> "4-10"
+            else -> ">10"
+        }
+        pausedRunFrameBuckets[frameBucket] = (pausedRunFrameBuckets[frameBucket] ?: 0L) + 1L
+        pausedRunFrames = 0L
         currentPausedRunMs = 0L
         when {
             duration <= 100L -> pausedUnder100Ms++
