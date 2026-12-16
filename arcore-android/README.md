@@ -1,20 +1,20 @@
-# ENERGY OPS ARCore 0.10.26
+# ENERGY OPS ARCore 0.10.27
 
-## Versão 0.10.26 — continuidade espacial após perda de tracking
+## Versão 0.10.27 — referência imediata da última pose bruta
 
-Mantém integralmente a configuração da câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.25.
+Mantém a câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.26.
 
-Acrescenta diagnóstico passivo de cada interrupção TRACKING:
-- Guarda a última pose confiável imediatamente antes da perda e compara com a primeira pose válida após a recuperação, no mesmo referencial local da sessão ARCore.
-- Mede duração da interrupção, deslocamento em metros e diferença angular em graus.
-- Classifica a continuidade como COERENTE ou SALTO usando os limites já existentes de deslocamento e rotação. A classificação é apenas diagnóstica e não altera a aceitação de pose.
-- Registra se a primeira pose válida foi aceita como nova baseline; se não houver pose válida, registra SEM_POSE_VÁLIDA. Também distingue ausência de referência anterior.
-- Associa à recuperação a leitura do giroscópio e a contagem de pontos da Point Cloud disponíveis naquele quadro.
-- Mantém as últimas 20 recuperações e totais, médias e máximos acumulados.
+Corrige a interpretação do diagnóstico de continuidade espacial:
+- A referência da recuperação passa a ser a última pose bruta válida em TRACKING imediatamente antes da interrupção, mesmo quando o filtro de movimento não aceitou essa pose. A referência não substitui nem modifica a última pose confiável usada pelos filtros.
+- Mede separadamente a duração em PAUSED e a idade da referência (tempo entre o último quadro TRACKING válido e a primeira pose válida após a recuperação).
+- O limite translacional diagnóstico passa a considerar a idade real da referência, com velocidade plausível máxima de 5 m/s e janela limitada a 500 ms. Isso evita classificar movimento ocorrido antes da pausa como salto de relocalização.
+- A classificação continua sendo apenas diagnóstica; nenhum filtro, tolerância de aceitação, câmera, FPS ou lógica de movimento foi alterado.
+- O registro identifica explicitamente **BASELINE_BRUTA**, não BASELINE_ACEITA, pois a primeira pose válida de recuperação é medida antes da decisão do filtro.
+- A referência bruta é limpa quando o aplicativo entra em segundo plano, evitando comparar sessões distintas.
 
-A pausa do aplicativo Android não é tratada como perda espacial: a referência pendente é limpa no ciclo de vida para não comparar sessões distintas. Nenhuma imagem é armazenada ou transmitida.
+Nenhuma imagem é armazenada ou transmitida.
 
-## Protocolo de teste 0.10.26
+## Protocolo de teste 0.10.27
 
 Na mesma sessão e no mesmo ambiente, sem minimizar o app:
 1. Celular parado por 30 segundos; toque em **Copiar parado**.
@@ -22,11 +22,11 @@ Na mesma sessão e no mesmo ambiente, sem minimizar o app:
 3. Faça um giro lento de 360° por 30 segundos; toque em **Copiar 360°**.
 4. Toque em **Copiar os 3 juntos** e envie o relatório completo.
 
-Confira o cabeçalho **ARCORE 0.10.26** e principalmente:
+Confira o cabeçalho **ARCORE 0.10.27** e principalmente:
 - **RECUP ESPACIAL**: quantidade de recuperações coerentes, saltos, sem pose e sem referência.
-- **RECUP MÉDIAS**: tempo, deslocamento e rotação médios; máximos observados.
-- **RECUP RECENTES**: até 20 medições individuais, incluindo gyro e Point Cloud.
-- **RECUP PENDENTE**: indica se houve uma recuperação ainda sem primeira pose válida no momento da cópia.
+- **RECUP RECENTES**: cada entrada mostra `pausa` e `ref` em milissegundos, além do deslocamento, limite, gyro e Point Cloud.
+- **BASELINE_BRUTA**: indica que a medição usa a primeira pose válida antes do filtro, sem afirmar que foi aceita.
+- Compare principalmente a caminhada: se os saltos diminuírem, parte dos saltos anteriores vinha da referência aceita estar desatualizada.
 
 ## Versão 0.10.25 — diagnóstico de duração e sequência do tracking
 
