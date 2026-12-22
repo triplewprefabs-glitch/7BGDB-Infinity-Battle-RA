@@ -115,7 +115,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.34\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.36\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -1186,6 +1186,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     inertialYawBaselineDegrees = if (reference != null && isValidPose(reference)) yawDegrees(reference) else 0.0
                     inertialYawDeltaDegrees = 0.0
                     inertialYawIntegratedNanos = 0L
+                    inertialYawGapCount = 0L
                     inertialYawActive = reference != null && isValidPose(reference)
                 }
             }
@@ -1251,8 +1252,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (tracking == TrackingState.TRACKING) "DESATIVADA · POSE ARCORE DISPONÍVEL"
             else if (inertialYawActive) String.format(Locale.US, "YAW ESTIMADO %.1f° · janela %.0f/600ms · posição congelada",
                 inertialYawBaselineDegrees + inertialYawDeltaDegrees, inertialYawIntegratedNanos / 1_000_000.0)
-            else if (lostStartedAtNanos > 0L) String.format(Locale.US, "EXPIRADA · yaw final %.1f° · posição congelada",
-                inertialYawBaselineDegrees + inertialYawDeltaDegrees)
+            else if (lostStartedAtNanos > 0L) String.format(Locale.US, "EXPIRADA · yaw final %.1f° · gaps %d · posição congelada",
+                inertialYawBaselineDegrees + inertialYawDeltaDegrees, inertialYawGapCount)
             else "AGUARDANDO PERDA DE TRACKING"
         }
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
