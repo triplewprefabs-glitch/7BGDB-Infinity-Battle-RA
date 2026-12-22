@@ -386,7 +386,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
                 val config = Config(session)
                 config.updateMode = Config.UpdateMode.BLOCKING
-                config.focusMode = Config.FocusMode.AUTO
+                // Preserve o foco padrão recomendado pelo ARCore para tracking (geralmente FIXED).
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
                 session.configure(config)
