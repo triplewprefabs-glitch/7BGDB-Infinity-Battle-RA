@@ -23,6 +23,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.ImageMetadata
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
@@ -49,6 +50,59 @@ import kotlin.math.max
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
+private data class CameraMetadataStats(
+    var samples: Long = 0L,
+    var unavailable: Long = 0L,
+    var exposureSumMs: Double = 0.0,
+    var exposureMaxMs: Double = 0.0,
+    var exposureOver20Ms: Long = 0L,
+    var exposureOver30Ms: Long = 0L,
+    var isoSum: Double = 0.0,
+    var isoMax: Int = 0,
+    var frameDurationSumMs: Double = 0.0,
+    var frameDurationSamples: Long = 0L,
+    var rollingShutterMaxMs: Double = 0.0
+) {
+    fun add(exposureNs: Long?, iso: Int?, frameDurationNs: Long?, rollingSkewNs: Long?) {
+        if (exposureNs == null && iso == null && frameDurationNs == null && rollingSkewNs == null) {
+            unavailable++
+            return
+        }
+        samples++
+        if (exposureNs != null && exposureNs > 0L) {
+            val ms = exposureNs / 1_000_000.0
+            exposureSumMs += ms
+            if (ms > exposureMaxMs) exposureMaxMs = ms
+            if (exposureNs > 20_000_000L) exposureOver20Ms++
+            if (exposureNs > 30_000_000L) exposureOver30Ms++
+        }
+        if (iso != null && iso > 0) {
+            isoSum += iso
+            if (iso > isoMax) isoMax = iso
+        }
+        if (frameDurationNs != null && frameDurationNs > 0L) {
+            frameDurationSumMs += frameDurationNs / 1_000_000.0
+            frameDurationSamples++
+        }
+        if (rollingSkewNs != null && rollingSkewNs > 0L) {
+            val ms = rollingSkewNs / 1_000_000.0
+            if (ms > rollingShutterMaxMs) rollingShutterMaxMs = ms
+        }
+    }
+
+    fun summary(): String = String.format(
+        Locale.US,
+        "n=%d exp %.1f/%.1fms >20/>30=%d/%d ISO %.0f/%d frame %.1fms roll máx %.1fms indisponível=%d",
+        samples,
+        if (samples > 0 && exposureSumMs > 0.0) exposureSumMs / samples else 0.0,
+        exposureMaxMs, exposureOver20Ms, exposureOver30Ms,
+        if (samples > 0 && isoSum > 0.0) isoSum / samples else 0.0,
+        isoMax,
+        if (frameDurationSamples > 0) frameDurationSumMs / frameDurationSamples else 0.0,
+        rollingShutterMaxMs, unavailable
+    )
+}
+
 class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var statusView: TextView
@@ -188,6 +242,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var cameraLumaStdDev = Double.NaN
     private var cameraLumaGradientMean = Double.NaN
     private var cameraLaplacianVariance = Double.NaN
+    private var lastCameraMetadataSampleNanos = 0L
+    private val cameraMetadataAll = CameraMetadataStats()
+    private val cameraMetadataTracking = CameraMetadataStats()
+    private val cameraMetadataPaused = CameraMetadataStats()
     private var cameraLumaSampleCount = 0L
     private var cameraLumaUnavailableCount = 0L
     private var lastCameraIntervalTimestampNanos = 0L
@@ -764,6 +822,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (cameraFrameTimestamp <= 0L || cameraFrameTimestamp == lastFrameNanos) return
 
             lastFrameNanos = cameraFrameTimestamp
+            sampleCameraMetadata(frame, camera.trackingState)
             if (lastCameraIntervalTimestampNanos > 0L && cameraFrameTimestamp > lastCameraIntervalTimestampNanos) {
                 val intervalMs = (cameraFrameTimestamp - lastCameraIntervalTimestampNanos) / 1_000_000.0
                 cameraIntervalSumMs += intervalMs
@@ -1128,7 +1187,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.31\\n" +
+            "ENERGY OPS · ARCORE 0.10.32\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -1170,6 +1229,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "GIRO IMU x ARCORE: amostras %d · IMU média %.1f° · ARCore média %.1f° · erro médio %.1f° · máx. %.1f° · gaps %d · ignoradas %d\\n" +
                 "ORIENTAÇÃO 3 EIXOS: amostras %d · erro angular médio/máx %.1f°/%.1f° · erro XYZ médio %.1f°/%.1f°/%.1f° · gaps %d · ignoradas %d\\n" +
+                "META CÂMERA (GERAL/TRACK/PAUSED): %s | %s | %s\\n" +
                 "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
                 "CADÊNCIA CÂMERA: intervalo médio %s ms · máx. %s ms · >50ms:%d · >100ms:%d\\n" +
                 "GIRO POR FRAME: média/máx %s/%s rad/s · TRACKING %s/%s · PAUSED %s/%s\\n" +
@@ -1239,6 +1299,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (gyroAxisComparisonSamples > 0) gyroAxisErrorZSumDeg / gyroAxisComparisonSamples else 0.0,
             gyroAxisGapCount,
             gyroAxisSkippedCount,
+            cameraMetadataAll.summary(), cameraMetadataTracking.summary(), cameraMetadataPaused.summary(),
             if (cameraLaplacianVariance.isFinite()) String.format(Locale.US, "%.1f", cameraLaplacianVariance) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalSumMs / cameraIntervalCount) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalMaxMs) else "N/D",
@@ -1535,6 +1596,31 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             cameraLumaUnavailableCount++
         } finally {
             try { image?.close() } catch (_: Exception) {}
+        }
+    }
+
+    // Sparse capture metadata sampling; diagnostic only, no camera controls are changed.
+    private fun sampleCameraMetadata(frame: com.google.ar.core.Frame, tracking: TrackingState) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        if (lastCameraMetadataSampleNanos > 0L &&
+            now - lastCameraMetadataSampleNanos < 250_000_000L) return
+        lastCameraMetadataSampleNanos = now
+        try {
+            val metadata = frame.imageMetadata
+            val exposure = runCatching { metadata.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME) }.getOrNull()
+            val iso = runCatching { metadata.getInt(ImageMetadata.SENSOR_SENSITIVITY) }.getOrNull()
+            val frameDuration = runCatching { metadata.getLong(ImageMetadata.SENSOR_FRAME_DURATION) }.getOrNull()
+            val rollingSkew = runCatching { metadata.getLong(ImageMetadata.SENSOR_ROLLING_SHUTTER_SKEW) }.getOrNull()
+            cameraMetadataAll.add(exposure, iso, frameDuration, rollingSkew)
+            if (tracking == TrackingState.TRACKING) {
+                cameraMetadataTracking.add(exposure, iso, frameDuration, rollingSkew)
+            } else {
+                cameraMetadataPaused.add(exposure, iso, frameDuration, rollingSkew)
+            }
+        } catch (_: Exception) {
+            cameraMetadataAll.unavailable++
+            if (tracking == TrackingState.TRACKING) cameraMetadataTracking.unavailable++
+            else cameraMetadataPaused.unavailable++
         }
     }
 
