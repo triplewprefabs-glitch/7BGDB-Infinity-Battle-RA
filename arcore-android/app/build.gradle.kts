@@ -11,8 +11,8 @@ android {
         applicationId = "com.energyops.arcore"
         minSdk = 24
         targetSdk = 35
-        versionCode = 48
-        versionName = "0.10.38"
+        versionCode = 49
+        versionName = "0.10.39"
     }
 
     compileOptions {
@@ -27,4 +27,5 @@ android {
 
 dependencies {
     implementation("com.google.ar:core:1.45.0")
+    implementation("com.google.android.gms:play-services-nearby:19.3.0")
 }
