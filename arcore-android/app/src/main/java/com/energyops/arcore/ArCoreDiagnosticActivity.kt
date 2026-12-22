@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.34
+ * ENERGY OPS ARCore 0.10.35
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -181,6 +181,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         "INSUFFICIENT_FEATURES" to 0L, "INSUFFICIENT_LIGHT" to 0L,
         "EXCESSIVE_MOTION" to 0L, "BAD_STATE" to 0L, "CAMERA_UNAVAILABLE" to 0L, "NONE" to 0L, "OUTRA" to 0L
     )
+    // Filtro local simplificado: deslocamento horizontal XZ e rotação yaw.
+    // ARCore continua estimando 6DoF internamente; Y/pitch/roll não bloqueiam aceitação.
     private val movementThresholdMeters = 0.01
     private val maximumPlausibleSpeedMetersPerSecond = 5.0
     private val minimumJumpAllowanceMeters = 0.04
@@ -1032,10 +1034,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     acceptedPoseFramesTotal++
                     lastPoseEvent = "NOVA BASELINE TRACKING"
                 } else {
-                    val delta = distanceBetween(old, pose)
+                    val delta = horizontalDistanceBetween(old, pose)
                     lastDeltaMeters = delta
                     if (delta.isFinite() && delta > maxObservedDeltaMeters) maxObservedDeltaMeters = delta
-                    lastDeltaDegrees = rotationDeltaDegrees(old, pose)
+                    lastDeltaDegrees = yawDeltaDegrees(old, pose)
 
                     val elapsedSeconds = if (lastTrackingFrameNanos > 0L && frameTimestampNanos > lastTrackingFrameNanos) {
                         (frameTimestampNanos - lastTrackingFrameNanos) / 1_000_000_000.0
@@ -1065,8 +1067,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         val angleTolerance = if (rotatingRecovery)
                             rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
                         if (candidate != null &&
-                            distanceBetween(candidate, pose) <= positionTolerance &&
-                            rotationDeltaDegrees(candidate, pose) <= angleTolerance
+                            horizontalDistanceBetween(candidate, pose) <= positionTolerance &&
+                            yawDeltaDegrees(candidate, pose) <= angleTolerance
                         ) {
                             recoveryCandidateFrames++
                         } else {
@@ -1245,7 +1247,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
                 "IMU CADÊNCIA: %s\\n" +
-                "ARCORE: session.update + pose/filtros em cada frame único; sem redução interna\\n" +
+                "ARCORE: session.update em cada frame; filtro local usa XZ + yaw, ignora Y/pitch/roll\\n" +
                 "MÉDIA TOTAL CAM/TRACK/ACEITA: %.1f/%.1f/%.1f FPS\\n" +
                 "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
                 "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
@@ -1257,7 +1259,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "BRUTA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "ACEITA(m)\\nX: %s   Y: %s   Z: %s\\n" +
                 "QUATERNION\\nX: %s   Y: %s   Z: %s   W: %s\\n" +
-                "DELTA: %.3f m · %.2f°\\n" +
+                "DELTA HORIZONTAL/YAW: %.3f m · %.2f°\\n" +
                 "LÍQUIDO SEG.: %.3f m\\n" +
                 "CAMINHO SEG.: %.3f m\\n" +
                 "REJEITADOS: %d · RELOCALIZAÇÕES: %d\\n" +
@@ -1283,7 +1285,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "GIRO IMU x ARCORE: amostras %d · IMU média %.1f° · ARCore média %.1f° · erro médio %.1f° · máx. %.1f° · gaps %d · ignoradas %d\\n" +
-                "ORIENTAÇÃO 3 EIXOS: amostras %d · erro angular médio/máx %.1f°/%.1f° · erro XYZ médio %.1f°/%.1f°/%.1f° · gaps %d · ignoradas %d\\n" +
+                "ORIENTAÇÃO 3 EIXOS (DIAGNÓSTICO, NÃO FILTRA): amostras %d · erro angular médio/máx %.1f°/%.1f° · erro XYZ médio %.1f°/%.1f°/%.1f° · gaps %d · ignoradas %d\\n" +
                 "META CÂMERA (GERAL/TRACK/PAUSED): %s | %s | %s\\n" +
                 "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
                 "CADÊNCIA CÂMERA: intervalo médio %s ms · máx. %s ms · >50ms:%d · >100ms:%d\\n" +
@@ -1292,7 +1294,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "DERIVA: %d frames · %.3f m · DELTAS EXTREMOS: %d\\n" +
                 "PERTO LIMITE: %d · MAIOR: %.3f m · LIMITE MÁX.: %.3f m\\n" +
                 "RECUP ESPACIAL: coerentes %d · saltos %d · sem pose %d · sem referência %d\\n" +
-                "RECUP MÉDIAS: pausa %.0f ms · delta %.3f m · rotação %.1f° · máximos %.3f m/%.1f°/%d ms\\n" +
+                "RECUP MÉDIAS HORIZONTAL/YAW: pausa %.0f ms · delta %.3f m · rotação %.1f° · máximos %.3f m/%.1f°/%d ms\\n" +
                 "RECUP PENDENTE: %d ms · referência %s\\n" +
                 "RECUP RECENTES (máx. 20): %s\\n\\n" +
                 "MÉDIA TOTAL desde início · pausas excluem app em segundo plano.\\n" +
@@ -1412,8 +1414,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 pointCountAtRecovery, pointSampleAgeMs
             ))
         } else {
-            val translationDelta = distanceBetween(reference, pose)
-            val rotationDelta = rotationDeltaDegrees(reference, pose)
+            val translationDelta = horizontalDistanceBetween(reference, pose)
+            val rotationDelta = yawDeltaDegrees(reference, pose)
             // Allow plausible physical motion over the age of the immediately preceding
             // valid raw TRACKING frame (capped at 500 ms). This is diagnostic only.
             val allowedTranslation = max(
@@ -1755,13 +1757,27 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         return Math.toDegrees(2.0 * acos(min(1.0, dot.toDouble())))
     }
 
-    private fun distanceBetween(a: Pose, b: Pose): Double {
+    private fun horizontalDistanceBetween(a: Pose, b: Pose): Double {
         val at = a.translation
         val bt = b.translation
         val dx = bt[0] - at[0]
-        val dy = bt[1] - at[1]
         val dz = bt[2] - at[2]
-        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).toDouble()
+        return kotlin.math.sqrt(dx * dx + dz * dz).toDouble()
+    }
+
+    // Yaw is rotation around the world-up axis; pitch and roll are intentionally ignored.
+    private fun yawDegrees(pose: Pose): Double {
+        val q = pose.rotationQuaternion
+        val x = q[0].toDouble()
+        val y = q[1].toDouble()
+        val z = q[2].toDouble()
+        val w = q[3].toDouble()
+        return Math.toDegrees(kotlin.math.atan2(2.0 * (w * y + x * z), 1.0 - 2.0 * (y * y + z * z)))
+    }
+
+    private fun yawDeltaDegrees(a: Pose, b: Pose): Double {
+        val raw = (yawDegrees(b) - yawDegrees(a) + 540.0) % 360.0 - 180.0
+        return abs(raw)
     }
 
     private fun drawCameraBackground(frame: com.google.ar.core.Frame) {
