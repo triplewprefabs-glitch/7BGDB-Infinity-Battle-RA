@@ -138,9 +138,10 @@ function applyFullscreenCameraLayout(){const video=document.querySelector('#arTe
 
 function spawnProjectile(data,localShot){
  const origin=new THREE.Vector3(...data.origin), direction=new THREE.Vector3(...data.direction).normalize();
- const scene=document.querySelector('a-scene');
- const mesh=new THREE.Mesh(new THREE.SphereGeometry(.065,12,10),new THREE.MeshBasicMaterial({color:localShot?0x00eaff:0xffdc28}));
- mesh.position.copy(origin);scene.object3D.add(mesh);
+ const target=$('trackedTarget');
+ const material=new THREE.MeshBasicMaterial({color:localShot?0x00eaff:0xffdc28});
+ const mesh=new THREE.Mesh(new THREE.SphereGeometry(.11,16,12),material);
+ mesh.position.copy(origin);target.object3D.add(mesh);target.object3D.updateMatrixWorld(true);
  projectiles.push({mesh,pos:origin,vel:direction.multiplyScalar(5.5),age:0,localShot,seq:data.seq});
 }
 function fireEnergy(){
