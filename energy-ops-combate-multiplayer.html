@@ -97,7 +97,7 @@ button:disabled{opacity:.45}
 (function(){
 const $=id=>document.getElementById(id);
 const status=$('status'),arStatus=$('arStatus'),start=$('startAR'),overlay=$('arTest');
-let peer=null,conn=null,system=null,started=false,tracking=false,lastSend=0,remoteRig=$('remoteRig'),role='',lastRemotePose=null,lastLocalPose=null,lastMatrixDebug=null; const projectiles=[]; let shotsSent=0,shotsReceived=0,hits=0,shotId=0,localRelativeMatrix=null;
+let peer=null,conn=null,system=null,started=false,tracking=false,lastSend=0,remoteRig=$('remoteRig'),role='',lastRemotePose=null,lastLocalPose=null,lastMatrixDebug=null,lastLocalPoseAt=0; const projectiles=[]; let shotsSent=0,shotsReceived=0,hits=0,shotId=0,localRelativeMatrix=null;
 function say(t){status.textContent=t;arStatus.textContent=t;}
 function poseText(v){return v?'X '+v[0].toFixed(2)+' · Y '+v[1].toFixed(2)+' · Z '+v[2].toFixed(2):'aguardando';}
 function updateRemoteScreenMarker(camera,localRelative){const el=$('remoteScreenMarker');if(!lastRemotePose||!tracking){el.classList.remove('active');return;}const lp=new THREE.Vector3(),lq=new THREE.Quaternion(),ls=new THREE.Vector3();localRelative.decompose(lp,lq,ls);const localRigid=new THREE.Matrix4().compose(lp,lq,new THREE.Vector3(1,1,1));const remoteMatrix=new THREE.Matrix4().compose(new THREE.Vector3(...lastRemotePose.xyz),new THREE.Quaternion(...lastRemotePose.quat),new THREE.Vector3(1,1,1));const remoteInLocal=localRigid.clone().invert().multiply(remoteMatrix);const p=new THREE.Vector3().setFromMatrixPosition(remoteInLocal);const projected=p.clone().applyMatrix4(camera.projectionMatrix);let nx=projected.x*.5+.5,ny=.5-projected.y*.5;const behind=p.z>=0;if(behind){nx=.5+(p.x>=0?0.42:-0.42);ny=.5-(p.y>=0?0.32:-0.32);}nx=Math.max(.10,Math.min(.90,nx));ny=Math.max(.24,Math.min(.70,ny));el.style.left=(nx*100)+'%';el.style.top=(ny*100)+'%';const label=$('remoteScreenLabel');if(nx<.38){label.style.left='0%';label.style.transform='translateX(0)';}else if(nx>.62){label.style.left='100%';label.style.transform='translateX(-100%)';}else{label.style.left='50%';label.style.transform='translateX(-50%)';}if(ny>.57){label.style.top='auto';label.style.bottom='calc(100% + 7px)';}else{label.style.bottom='auto';label.style.top='calc(100% + 7px)';}el.classList.add('active');label.textContent='REL X '+p.x.toFixed(2)+' · Y '+p.y.toFixed(2)+' · Z '+p.z.toFixed(2)+(behind?' · ATRÁS':' · À FRENTE');}
@@ -130,7 +130,7 @@ try{
 if(!scene.hasLoaded)await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('A-Frame demorou para carregar.')),20000);scene.addEventListener('loaded',()=>{clearTimeout(timer);resolve();},{once:true});});
 system=scene.systems['mindar-image-system'];if(!system)throw new Error('MindAR não foi inicializado.');
 target.addEventListener('targetFound',()=>{tracking=true;if(lastRemotePose){remoteRig.object3D.visible=true;remoteRig.setAttribute('visible',true);const v=lastRemotePose.xyz;say('✓ MARCADOR LOCAL E POSE REMOTA RECEBIDOS\nSua câmera: '+poseText(lastLocalPose)+'\nOutro celular: '+poseText(v));}else say('✓ SEU MARCADOR FOI ENCONTRADO · aguardando pose do outro celular');});
-target.addEventListener('targetLost',()=>{tracking=false;localRelativeMatrix=null;remoteRig.setAttribute('visible',false);say('Seu marcador não está sendo detectado · aponte esta câmera para ele novamente.');if(conn&&conn.open)conn.send({type:'state',tracking:false});});
+target.addEventListener('targetLost',()=>{tracking=false;remoteRig.setAttribute('visible',false);say('Seu marcador não está sendo detectado · aponte esta câmera para ele novamente.');if(conn&&conn.open)conn.send({type:'state',tracking:false});});
 await system.start();started=true;applyFullscreenCameraLayout();requestAnimationFrame(applyFullscreenCameraLayout);setTimeout(applyFullscreenCameraLayout,250);setTimeout(applyFullscreenCameraLayout,900);updateProjectiles(0.016);requestAnimationFrame(tick);
 }catch(e){say('Não foi possível iniciar a câmera: '+e.message);overlay.classList.remove('active');}
 });
@@ -144,7 +144,8 @@ function spawnProjectile(data,localShot){
  projectiles.push({mesh,pos:origin,vel:direction.multiplyScalar(5.5),age:0,localShot,seq:data.seq});
 }
 function fireEnergy(){
- if(!tracking||!conn||!conn.open||!localRelativeMatrix)return;
+ const poseFresh=localRelativeMatrix&&lastLocalPoseAt>0&&(Date.now()-lastLocalPoseAt)<=1500;
+ if(!poseFresh||!conn||!conn.open)return;
  const p=new THREE.Vector3(),q=new THREE.Quaternion(),sc=new THREE.Vector3();localRelativeMatrix.decompose(p,q,sc);
  const d=new THREE.Vector3(0,0,-1).applyQuaternion(q).normalize(),o=p.clone().addScaledVector(d,.22);
  const shot={type:'shot',seq:++shotId,origin:[o.x,o.y,o.z],direction:[d.x,d.y,d.z]};
@@ -176,7 +177,7 @@ const relative=new THREE.Matrix4().copy(markerMatrix).invert().multiply(cameraMa
  updateRemoteScreenMarker(camera,relative);
 const p=new THREE.Vector3(),q=new THREE.Quaternion(),s=new THREE.Vector3();relative.decompose(p,q,s);
 const markerP=new THREE.Vector3(),markerQ=new THREE.Quaternion(),markerS=new THREE.Vector3();markerMatrix.decompose(markerP,markerQ,markerS);
-lastLocalPose=[p.x,p.y,p.z];
+lastLocalPose=[p.x,p.y,p.z];lastLocalPoseAt=Date.now();
 lastMatrixDebug={markerScale:[markerS.x,markerS.y,markerS.z],relativeScale:[s.x,s.y,s.z]};
 const debugLine='Escala alvo: '+markerS.x.toFixed(5)+' / '+markerS.y.toFixed(5)+' / '+markerS.z.toFixed(5)+'\nEscala pose: '+s.x.toFixed(7)+' / '+s.y.toFixed(7)+' / '+s.z.toFixed(7);
 if(lastRemotePose)$('arStatus').textContent='✓ RASTREAMENTO DOS DOIS CELULARES\nSua câmera: '+poseText(lastLocalPose)+'\nOutro celular: '+poseText(lastRemotePose.xyz)+'\n'+debugLine;
