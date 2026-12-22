@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.31 adds diagnostic-only three-axis gyro quaternion orientation comparison with ARCore.
+# 0.10.32 adds diagnostic-only camera exposure/ISO/frame timing metadata.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.31-debug
+          name: energy-ops-arcore-0.10.32-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
