@@ -61,7 +61,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.40
+ * ENERGY OPS ARCore 0.10.41
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -130,7 +130,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.40\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.41\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -872,10 +872,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             permissions += Manifest.permission.BLUETOOTH_SCAN
             permissions += Manifest.permission.BLUETOOTH_CONNECT
             permissions += Manifest.permission.BLUETOOTH_ADVERTISE
-        } else {
-            permissions += Manifest.permission.ACCESS_FINE_LOCATION
         }
-        if (android.os.Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            permissions += Manifest.permission.ACCESS_COARSE_LOCATION
+            if (android.os.Build.VERSION.SDK_INT >= 29) permissions += Manifest.permission.ACCESS_FINE_LOCATION
+        }
         return permissions
     }
 
@@ -885,10 +888,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         // Ambos anunciam e descobrem; o ID estável escolhe um único iniciador por par.
         nearbyClient.startAdvertising(nearbyDeviceId, nearbyServiceId, nearbyConnectionCallback,
             AdvertisingOptions.Builder().setStrategy(nearbyStrategy).build())
-            .addOnFailureListener { runOnUiThread { Toast.makeText(this, "Falha ao anunciar multiplayer.", Toast.LENGTH_LONG).show() } }
+            .addOnFailureListener { error -> runOnUiThread { Toast.makeText(this, "Anúncio Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
         nearbyClient.startDiscovery(nearbyServiceId, nearbyDiscoveryCallback,
             DiscoveryOptions.Builder().setStrategy(nearbyStrategy).build())
-            .addOnFailureListener { runOnUiThread { Toast.makeText(this, "Falha ao procurar outro aparelho.", Toast.LENGTH_LONG).show() } }
+            .addOnFailureListener { error -> runOnUiThread { Toast.makeText(this, "Busca Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
     }
 
     private val nearbyDiscoveryCallback = object : EndpointDiscoveryCallback() {
@@ -904,7 +907,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
     private val nearbyConnectionCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            nearbyClient.acceptConnection(endpointId, nearbyPayloadCallback)
+            nearbyClient.acceptConnection(endpointId, nearbyPayloadCallback).addOnFailureListener { error -> runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Aceite Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
         }
         override fun onConnectionResult(endpointId: String, resolution: ConnectionResolution) {
             if (resolution.status.isSuccess) {
@@ -915,7 +918,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             } else {
                 connectedEndpointId = null
                 connectionRequestPending.set(false)
-                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Conexão multiplayer não concluída.", Toast.LENGTH_SHORT).show() }
+                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Conexão Nearby falhou: código " + resolution.status.statusCode, Toast.LENGTH_LONG).show() }
             }
         }
         override fun onDisconnected(endpointId: String) {
