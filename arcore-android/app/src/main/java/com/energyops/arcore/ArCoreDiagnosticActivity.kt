@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.36
+ * ENERGY OPS ARCore 0.10.37
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -115,7 +115,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.36\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.37\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -142,6 +142,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var totalAppPausedDurationMs = 0L
     private var recoveryCandidatePose: Pose? = null
     private var recoveryCandidateFrames = 0
+    // First pose after PAUSED is checked against the last raw TRACKING pose before becoming a baseline.
+    private var recoveryBaselineDecisionPending = false
+    private var recoveryBaselineCoherent = true
+    private var recoveryBaselineTranslationMeters = 0.0
+    private var recoveryBaselineRotationDegrees = 0.0
     private var relocalizationCount = 0L
     private var invalidPoseCount = 0L
     private var lostStartedAtNanos = 0L
@@ -554,6 +559,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
         recoveryCandidatePose = null
         recoveryCandidateFrames = 0
+        recoveryBaselineDecisionPending = false
         pendingRecoveryStartedAtNanos = 0L
         pendingRecoveryReferencePose = null
         pendingRecoveryReferenceTimestampNanos = 0L
@@ -1044,15 +1050,56 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 lastObservedTrackingFrameTimestampNanos = frameTimestampNanos
                 val old = previousPose
                 if (old == null) {
-                    previousPose = pose
-                    lastTrustedPose = pose
-                    trackingSegmentCount++
-                    lastTrackingFrameNanos = frameTimestampNanos
-                    lastDeltaMeters = 0.0
-                    lastDeltaDegrees = 0.0
-                    acceptedPoseFramesInWindow++
-                    acceptedPoseFramesTotal++
-                    lastPoseEvent = "NOVA BASELINE TRACKING"
+                    val recoveryCandidate = recoveryCandidatePose
+                    if (recoveryCandidate != null) {
+                        val recoveryImu = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+                        val rotatingRecovery = recoveryImu.first == "MOVIMENTO" &&
+                            recoveryImu.third.isFinite() && recoveryImu.third >= rotationRecoveryGyroThreshold
+                        val positionTolerance = if (rotatingRecovery) rotationRecoveryPositionToleranceMeters else recoveryPositionToleranceMeters
+                        val angleTolerance = if (rotatingRecovery) rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
+                        if (horizontalDistanceBetween(recoveryCandidate, pose) <= positionTolerance &&
+                            yawDeltaDegrees(recoveryCandidate, pose) <= angleTolerance
+                        ) recoveryCandidateFrames++ else {
+                            recoveryCandidatePose = pose
+                            recoveryCandidateFrames = 1
+                        }
+                        if (recoveryCandidateFrames >= recoveryStableFramesRequired) {
+                            previousPose = pose
+                            lastTrustedPose = pose
+                            trackingSegmentCount++
+                            lastTrackingFrameNanos = frameTimestampNanos
+                            trustedNetX = 0.0
+                            trustedNetY = 0.0
+                            trustedNetZ = 0.0
+                            filteredPathMeters = 0.0
+                            relocalizationCount++
+                            acceptedPoseFramesInWindow++
+                            acceptedPoseFramesTotal++
+                            recoveryCandidatePose = null
+                            recoveryCandidateFrames = 0
+                            recoveryBaselineDecisionPending = false
+                            lastPoseEvent = "RELOCALIZAÇÃO ESTÁVEL APÓS SALTO"
+                        } else {
+                            lastPoseEvent = "RECUPERAÇÃO APÓS SALTO · ESTABILIZANDO ${recoveryCandidateFrames}/$recoveryStableFramesRequired"
+                        }
+                    } else if (recoveryBaselineDecisionPending && !recoveryBaselineCoherent) {
+                        recoveryCandidatePose = pose
+                        recoveryCandidateFrames = 1
+                        lastPoseEvent = String.format(Locale.US,
+                            "SALTO NA RECUPERAÇÃO %.3fm/%.1f° · ESTABILIZANDO 1/%d",
+                            recoveryBaselineTranslationMeters, recoveryBaselineRotationDegrees, recoveryStableFramesRequired)
+                    } else {
+                        previousPose = pose
+                        lastTrustedPose = pose
+                        trackingSegmentCount++
+                        lastTrackingFrameNanos = frameTimestampNanos
+                        lastDeltaMeters = 0.0
+                        lastDeltaDegrees = 0.0
+                        acceptedPoseFramesInWindow++
+                        acceptedPoseFramesTotal++
+                        lastPoseEvent = if (recoveryBaselineDecisionPending) "BASELINE RECUPERADA · CONTINUIDADE COERENTE" else "NOVA BASELINE TRACKING"
+                        recoveryBaselineDecisionPending = false
+                    }
                 } else {
                     val delta = horizontalDistanceBetween(old, pose)
                     lastDeltaMeters = delta
@@ -1278,7 +1325,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.36\\n" +
+            "ENERGY OPS · ARCORE 0.10.37\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -1443,6 +1490,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val pointSampleAgeMs = if (featurePointSampleAtNanos > 0L)
             ((nowNanos - featurePointSampleAtNanos) / 1_000_000L).coerceAtLeast(0L) else -1L
         if (reference == null) {
+            recoveryBaselineDecisionPending = false
             spatialRecoveryNoReferenceCount++
             appendSpatialRecovery(String.format(
                 Locale.US, "%dms · Δ N/D · giro %s · pts %d/%dms · SEM_REFERÊNCIA",
@@ -1453,8 +1501,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         } else {
             val translationDelta = horizontalDistanceBetween(reference, pose)
             val rotationDelta = yawDeltaDegrees(reference, pose)
-            // Allow plausible physical motion over the age of the immediately preceding
-            // valid raw TRACKING frame (capped at 500 ms). This is diagnostic only.
+            // Permit physically plausible motion since the immediately preceding valid TRACKING frame.
             val allowedTranslation = max(
                 minimumJumpAllowanceMeters,
                 min(referenceAgeMs / 1000.0, 0.50) * maximumPlausibleSpeedMetersPerSecond + 0.02
@@ -1464,6 +1511,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 rotationRecoveryAngleToleranceDegrees else recoveryRotationToleranceDegrees
             val coherent = translationDelta.isFinite() && rotationDelta.isFinite() &&
                 translationDelta <= allowedTranslation && rotationDelta <= allowedRotation
+            recoveryBaselineDecisionPending = true
+            recoveryBaselineCoherent = coherent
+            recoveryBaselineTranslationMeters = translationDelta
+            recoveryBaselineRotationDegrees = rotationDelta
             if (coherent) spatialRecoveryCoherentCount++ else spatialRecoveryJumpCount++
             spatialRecoveryDurationSumMs += durationMs
             spatialRecoveryTranslationSumMeters += translationDelta
