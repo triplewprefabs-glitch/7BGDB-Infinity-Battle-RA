@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.31
+ * ENERGY OPS ARCore 0.10.32
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -54,10 +54,12 @@ private data class CameraMetadataStats(
     var samples: Long = 0L,
     var unavailable: Long = 0L,
     var exposureSumMs: Double = 0.0,
+    var exposureSamples: Long = 0L,
     var exposureMaxMs: Double = 0.0,
     var exposureOver20Ms: Long = 0L,
     var exposureOver30Ms: Long = 0L,
     var isoSum: Double = 0.0,
+    var isoSamples: Long = 0L,
     var isoMax: Int = 0,
     var frameDurationSumMs: Double = 0.0,
     var frameDurationSamples: Long = 0L,
@@ -72,12 +74,14 @@ private data class CameraMetadataStats(
         if (exposureNs != null && exposureNs > 0L) {
             val ms = exposureNs / 1_000_000.0
             exposureSumMs += ms
+            exposureSamples++
             if (ms > exposureMaxMs) exposureMaxMs = ms
             if (exposureNs > 20_000_000L) exposureOver20Ms++
             if (exposureNs > 30_000_000L) exposureOver30Ms++
         }
         if (iso != null && iso > 0) {
             isoSum += iso
+            isoSamples++
             if (iso > isoMax) isoMax = iso
         }
         if (frameDurationNs != null && frameDurationNs > 0L) {
@@ -94,9 +98,9 @@ private data class CameraMetadataStats(
         Locale.US,
         "n=%d exp %.1f/%.1fms >20/>30=%d/%d ISO %.0f/%d frame %.1fms roll máx %.1fms indisponível=%d",
         samples,
-        if (samples > 0 && exposureSumMs > 0.0) exposureSumMs / samples else 0.0,
+        if (exposureSamples > 0) exposureSumMs / exposureSamples else 0.0,
         exposureMaxMs, exposureOver20Ms, exposureOver30Ms,
-        if (samples > 0 && isoSum > 0.0) isoSum / samples else 0.0,
+        if (isoSamples > 0) isoSum / isoSamples else 0.0,
         isoMax,
         if (frameDurationSamples > 0) frameDurationSumMs / frameDurationSamples else 0.0,
         rollingShutterMaxMs, unavailable
