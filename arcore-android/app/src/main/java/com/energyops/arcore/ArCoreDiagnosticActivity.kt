@@ -22,18 +22,14 @@ import android.widget.LinearLayout
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
-import android.provider.Settings
-import com.google.android.gms.nearby.Nearby
-import com.google.android.gms.nearby.connection.AdvertisingOptions
-import com.google.android.gms.nearby.connection.ConnectionInfo
-import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
-import com.google.android.gms.nearby.connection.ConnectionResolution
-import com.google.android.gms.nearby.connection.DiscoveryOptions
-import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
-import com.google.android.gms.nearby.connection.Payload
-import com.google.android.gms.nearby.connection.PayloadCallback
-import com.google.android.gms.nearby.connection.PayloadTransferUpdate
-import com.google.android.gms.nearby.connection.Strategy
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import java.net.ServerSocket
+import java.net.Socket
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.PrintWriter
+import java.util.concurrent.Executors
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
 import com.google.ar.core.ImageMetadata
@@ -61,7 +57,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.41
+ * ENERGY OPS ARCore 0.10.42
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -404,13 +400,20 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lastProjectileFrameNanos = 0L
     private val projectileShotCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val remoteFireRequested = AtomicBoolean(false)
-    @Volatile private var connectedEndpointId: String? = null
-    @Volatile private var nearbyStarted = false
-    private val nearbyClient by lazy { Nearby.getConnectionsClient(this) }
-    private val nearbyServiceId = "com.energyops.arcore.multiplayer"
-    private val nearbyStrategy = Strategy.P2P_CLUSTER
-    private val nearbyDeviceId: String by lazy { Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: UUID.randomUUID().toString() }
-    private val connectionRequestPending = AtomicBoolean(false)
+    @Volatile private var wifiConnected = false
+    @Volatile private var wifiStarted = false
+    @Volatile private var peerSocket: Socket? = null
+    @Volatile private var peerWriter: PrintWriter? = null
+    private var serverSocket: ServerSocket? = null
+    private var nsdManager: NsdManager? = null
+    private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val networkExecutor = Executors.newCachedThreadPool()
+    private val deviceId: String by lazy { android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: UUID.randomUUID().toString() }
+    private lateinit var connectionPanel: LinearLayout
+    private lateinit var connectionStatus: TextView
+    private lateinit var connectionButton: Button
 
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
@@ -441,8 +444,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Interface mínima: sem textos ou painéis de diagnóstico sobre a câmera.
-        // O único controle visível é um botão discreto para disparar a esfera.
+        // Tela inicial para parear os aparelhos na rede Wi-Fi local.
         val fireButton = Button(this).apply {
             text = "●"
             textSize = 22f
@@ -466,6 +468,33 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         ).apply {
             bottomMargin = dp(18)
         })
+        connectionPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+            setBackgroundColor(0xEE101820.toInt())
+        }
+        val title = TextView(this).apply {
+            text = "ENERGY OPS\\nCOMBATE MULTIPLAYER"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+        }
+        connectionStatus = TextView(this).apply {
+            text = "Conecte os dois aparelhos à mesma rede Wi-Fi."
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFE0E8F0.toInt())
+            setPadding(0, dp(28), 0, dp(24))
+        }
+        connectionButton = Button(this).apply {
+            text = "PROCURAR JOGADOR"
+            setOnClickListener { startWifiMultiplayer() }
+        }
+        connectionPanel.addView(title, LinearLayout.LayoutParams(-1, -2))
+        connectionPanel.addView(connectionStatus, LinearLayout.LayoutParams(-1, -2))
+        connectionPanel.addView(connectionButton, LinearLayout.LayoutParams(-1, dp(56)))
+        root.addView(connectionPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
     }
@@ -479,13 +508,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (lastAppPausedDurationMs > maxAppPausedDurationMs) maxAppPausedDurationMs = lastAppPausedDurationMs
             appPausedStartedAtNanos = 0L
         }
-        val requiredPermissions = requiredNearbyPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val requiredPermissions = listOf(Manifest.permission.CAMERA).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (requiredPermissions.isNotEmpty()) {
             requestPermissions(requiredPermissions.toTypedArray(), REQUEST_CAMERA)
-            setStatus("PERMISSÕES NECESSÁRIAS\nAutorize câmera e conexão entre aparelhos.")
+            setStatus("PERMISSÃO DE CÂMERA NECESSÁRIA")
             return
         }
-        startNearbyMultiplayer()
         try {
             val install = ArCoreApk.getInstance().requestInstall(this, !installRequested)
             if (install == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
@@ -548,7 +576,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CAMERA) {
-            val allGranted = requiredNearbyPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+            val allGranted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
             if (allGranted) onResume()
             else Toast.makeText(this, "Permissões necessárias para câmera e multiplayer.", Toast.LENGTH_LONG).show()
         }
@@ -590,7 +618,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         // Do not count time while Android has the app in the background.
         lastActiveFrameAtNanos = 0L
         sensorManager.unregisterListener(this)
-        stopNearbyMultiplayer()
+        stopWifiMultiplayer()
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
@@ -866,93 +894,141 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
 
-    private fun requiredNearbyPermissions(): List<String> {
-        val permissions = mutableListOf(Manifest.permission.CAMERA)
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            permissions += Manifest.permission.BLUETOOTH_SCAN
-            permissions += Manifest.permission.BLUETOOTH_CONNECT
-            permissions += Manifest.permission.BLUETOOTH_ADVERTISE
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            permissions += Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            permissions += Manifest.permission.ACCESS_COARSE_LOCATION
-            if (android.os.Build.VERSION.SDK_INT >= 29) permissions += Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        return permissions
-    }
-
-    private fun startNearbyMultiplayer() {
-        if (nearbyStarted || connectedEndpointId != null) return
-        nearbyStarted = true
-        // Ambos anunciam e descobrem; o ID estável escolhe um único iniciador por par.
-        nearbyClient.startAdvertising(nearbyDeviceId, nearbyServiceId, nearbyConnectionCallback,
-            AdvertisingOptions.Builder().setStrategy(nearbyStrategy).build())
-            .addOnFailureListener { error -> runOnUiThread { Toast.makeText(this, "Anúncio Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
-        nearbyClient.startDiscovery(nearbyServiceId, nearbyDiscoveryCallback,
-            DiscoveryOptions.Builder().setStrategy(nearbyStrategy).build())
-            .addOnFailureListener { error -> runOnUiThread { Toast.makeText(this, "Busca Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
-    }
-
-    private val nearbyDiscoveryCallback = object : EndpointDiscoveryCallback() {
-        override fun onEndpointFound(endpointId: String, info: com.google.android.gms.nearby.connection.DiscoveredEndpointInfo) {
-            if (nearbyDeviceId >= info.endpointName || !connectionRequestPending.compareAndSet(false, true)) return
-            nearbyClient.requestConnection(nearbyDeviceId, endpointId, nearbyConnectionCallback)
-                .addOnFailureListener {
-                    connectionRequestPending.set(false)
-                    runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Falha ao solicitar conexão.", Toast.LENGTH_SHORT).show() }
-                }
-        }
-        override fun onEndpointLost(endpointId: String) {}
-    }
-    private val nearbyConnectionCallback = object : ConnectionLifecycleCallback() {
-        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            nearbyClient.acceptConnection(endpointId, nearbyPayloadCallback).addOnFailureListener { error -> runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Aceite Nearby: " + (error.message ?: error.javaClass.simpleName), Toast.LENGTH_LONG).show() } }
-        }
-        override fun onConnectionResult(endpointId: String, resolution: ConnectionResolution) {
-            if (resolution.status.isSuccess) {
-                connectedEndpointId = endpointId
-                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "MULTIPLAYER CONECTADO", Toast.LENGTH_SHORT).show() }
-                nearbyClient.stopDiscovery()
-                nearbyClient.stopAdvertising()
-            } else {
-                connectedEndpointId = null
-                connectionRequestPending.set(false)
-                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Conexão Nearby falhou: código " + resolution.status.statusCode, Toast.LENGTH_LONG).show() }
+    private fun updateConnectionUi(message: String, searching: Boolean = false) {
+        runOnUiThread {
+            if (!isFinishing && ::connectionStatus.isInitialized) {
+                connectionStatus.text = message
+                connectionButton.text = if (searching) "PROCURANDO NA REDE WI-FI…" else "PROCURAR JOGADOR"
+                connectionButton.isEnabled = !searching
             }
         }
-        override fun onDisconnected(endpointId: String) {
-            if (connectedEndpointId == endpointId) {
-                connectedEndpointId = null
-                connectionRequestPending.set(false)
-                nearbyStarted = false
+    }
+
+    private fun startWifiMultiplayer() {
+        if (wifiStarted || wifiConnected) return
+        wifiStarted = true
+        updateConnectionUi("Ativando descoberta na rede local…", true)
+        networkExecutor.execute {
+            try {
+                serverSocket = ServerSocket(0)
+                val port = serverSocket!!.localPort
+                networkExecutor.execute { acceptWifiPeer() }
+                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+                multicastLock = wifi.createMulticastLock("EnergyOpsNsd").apply { setReferenceCounted(false); acquire() }
+                nsdManager = getSystemService(NSD_SERVICE) as NsdManager
+                val service = NsdServiceInfo().apply {
+                    serviceName = "ENERGY-OPS-$deviceId"
+                    serviceType = "_energyops._tcp."
+                    setPort(port)
+                }
+                registrationListener = object : NsdManager.RegistrationListener {
+                    override fun onServiceRegistered(info: NsdServiceInfo) { updateConnectionUi("Este aparelho está visível. Procurando outro jogador na mesma rede…", true) }
+                    override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
+                        updateConnectionUi("Falha ao anunciar na rede Wi-Fi (código $errorCode).")
+                        wifiStarted = false
+                    }
+                    override fun onServiceUnregistered(info: NsdServiceInfo) {}
+                    override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {}
+                }
+                discoveryListener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(type: String) { updateConnectionUi("Procurando jogador na rede Wi-Fi…", true) }
+                    override fun onServiceFound(info: NsdServiceInfo) {
+                        if (info.serviceName.startsWith("ENERGY-OPS-") && info.serviceName != service.serviceName) {
+                            nsdManager?.resolveService(info, object : NsdManager.ResolveListener {
+                                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                                override fun onServiceResolved(remote: NsdServiceInfo) {
+                                    val remoteId = remote.serviceName.removePrefix("ENERGY-OPS-")
+                                    if (remoteId.isNotBlank() && deviceId < remoteId && remote.host != null && !wifiConnected) {
+                                        updateConnectionUi("Jogador encontrado. Conectando…", true)
+                                        connectWifiPeer(remote)
+                                    } else if (!wifiConnected) updateConnectionUi("Outro aparelho encontrado. Aguardando conexão…", true)
+                                }
+                            })
+                        }
+                    }
+                    override fun onServiceLost(info: NsdServiceInfo) {}
+                    override fun onDiscoveryStopped(type: String) {}
+                    override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
+                        updateConnectionUi("Falha ao procurar na rede Wi-Fi (código $errorCode).")
+                        wifiStarted = false
+                    }
+                    override fun onStopDiscoveryFailed(type: String, errorCode: Int) {}
+                }
+                nsdManager?.registerService(service, NsdManager.PROTOCOL_DNS_SD, registrationListener)
+                nsdManager?.discoverServices("_energyops._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+            } catch (e: Exception) {
+                wifiStarted = false
+                updateConnectionUi("Erro na rede local: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun acceptWifiPeer() {
+        try {
+            val socket = serverSocket?.accept() ?: return
+            establishWifiPeer(socket)
+        } catch (_: Exception) {}
+    }
+
+    private fun connectWifiPeer(info: NsdServiceInfo) {
+        networkExecutor.execute {
+            try {
+                val socket = Socket()
+                socket.connect(java.net.InetSocketAddress(info.host, info.port), 7000)
+                establishWifiPeer(socket)
+            } catch (e: Exception) {
+                updateConnectionUi("Falha TCP: ${e.message ?: e.javaClass.simpleName}. Tente novamente.")
+                wifiStarted = false
+            }
+        }
+    }
+
+    @Synchronized
+    private fun establishWifiPeer(socket: Socket) {
+        if (wifiConnected) { try { socket.close() } catch (_: Exception) {}; return }
+        peerSocket = socket
+        peerWriter = PrintWriter(socket.getOutputStream(), true)
+        wifiConnected = true
+        updateConnectionUi("JOGADOR CONECTADO! Entrando no combate…")
+        runOnUiThread {
+            connectionPanel.visibility = android.view.View.GONE
+            Toast.makeText(this, "MULTIPLAYER WI-FI CONECTADO", Toast.LENGTH_LONG).show()
+        }
+        networkExecutor.execute {
+            try {
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                while (true) {
+                    val message = reader.readLine() ?: break
+                    if (message == "FIRE") remoteFireRequested.set(true)
+                }
+            } catch (_: Exception) {
+            } finally {
+                wifiConnected = false
+                peerSocket = null
+                peerWriter = null
                 runOnUiThread {
-                    Toast.makeText(this@ArCoreDiagnosticActivity, "Multiplayer desconectado.", Toast.LENGTH_SHORT).show()
-                    startNearbyMultiplayer()
+                    if (!isFinishing) {
+                        connectionPanel.visibility = android.view.View.VISIBLE
+                        updateConnectionUi("Conexão encerrada. Toque para procurar novamente.")
+                        wifiStarted = false
+                    }
                 }
             }
         }
-    }
-
-    private val nearbyPayloadCallback = object : PayloadCallback() {
-        override fun onPayloadReceived(endpointId: String, payload: Payload) {
-            if (payload.type == Payload.Type.BYTES && payload.asBytes()?.toString(Charsets.UTF_8) == "FIRE") remoteFireRequested.set(true)
-        }
-        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {}
     }
 
     private fun sendMultiplayerFire() {
-        val endpoint = connectedEndpointId ?: return
-        nearbyClient.sendPayload(endpoint, Payload.fromBytes("FIRE".toByteArray(Charsets.UTF_8)))
+        if (wifiConnected) peerWriter?.println("FIRE")
     }
 
-    private fun stopNearbyMultiplayer() {
-        nearbyStarted = false
-        connectedEndpointId = null
-        connectionRequestPending.set(false)
-        try { nearbyClient.stopAllEndpoints() } catch (_: Exception) {}
-        try { nearbyClient.stopAdvertising() } catch (_: Exception) {}
-        try { nearbyClient.stopDiscovery() } catch (_: Exception) {}
+    private fun stopWifiMultiplayer() {
+        wifiStarted = false
+        wifiConnected = false
+        try { discoveryListener?.let { nsdManager?.stopServiceDiscovery(it) } } catch (_: Exception) {}
+        try { registrationListener?.let { nsdManager?.unregisterService(it) } } catch (_: Exception) {}
+        try { peerSocket?.close() } catch (_: Exception) {}
+        try { serverSocket?.close() } catch (_: Exception) {}
+        try { multicastLock?.release() } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
