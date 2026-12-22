@@ -1,19 +1,18 @@
-# ENERGY OPS ARCore 0.10.31
+# ENERGY OPS ARCore 0.10.32
 
-## Versão 0.10.31 — estimador angular de giroscópio em três eixos (somente diagnóstico)
+## Versão 0.10.32 — metadados reais de exposição da câmera (somente diagnóstico)
 
-Adiciona integração quaternion da velocidade angular nos três eixos do giroscópio entre frames ARCore e compara a rotação incremental estimada com a variação de orientação da pose de câmera orientada pela tela.
+Adiciona amostragem esparsa dos metadados de captura fornecidos pelo próprio ARCore, para investigar se a queda de nitidez durante a caminhada está associada a tempos longos de exposição.
 
-- Integra X/Y/Z com timestamps monotônicos reais, usando quaternion incremental e dt máximo de 50 ms.
-- Remapeia os eixos do sensor conforme a rotação atual da tela antes da integração.
-- Compara o delta quaternion da IMU com o delta quaternion ARCore entre frames TRACKING válidos.
-- O relatório apresenta erro angular médio/máximo e erro médio por componente X/Y/Z, além de gaps e amostras ignoradas.
-- A integração reinicia em PAUSED, em intervalos do sensor acima de 50 ms e na primeira pose TRACKING após uma interrupção.
-- A comparação é diagnóstica: não corrige orientação ARCore, não estima deslocamento e não movimenta avatares.
-- O erro por eixo depende do alinhamento entre eixos físicos do aparelho e referencial display-oriented do ARCore; validar com giros isolados antes de interpretar os componentes como yaw/pitch/roll absolutos.
-- O giroscópio não tem correção de bias nesta etapa; deriva acumulada é esperada em intervalos longos.
+- A cada 250 ms, consulta `Frame.getImageMetadata()` e lê exposição do sensor, sensibilidade ISO, duração do frame e rolling-shutter skew, quando disponíveis.
+- O relatório separa as estatísticas gerais, TRACKING e PAUSED.
+- Mostra exposição média/máxima, contagem de exposições acima de 20 ms e 30 ms, ISO médio/máximo, duração média do frame e maior rolling-shutter skew.
+- Metadados indisponíveis são contabilizados; os campos ausentes não são inventados nem tratados como zero.
+- **Não altera foco, exposição, câmera, resolução, FPS, configuração ARCore, filtros, tolerâncias ou aceitação de poses.** A leitura é apenas diagnóstica.
 
-**Teste recomendado:** na mesma sessão, celular parado por 20 s; depois gire lentamente 90° para a direita e retorne; 90° para a esquerda e retorne; incline para cima/baixo; por fim faça um giro lento de 360° e caminhe por 25–30 s. Copie os três relatórios. Evite girar o aparelho muito rápido. O objetivo é verificar se a orientação de três eixos acompanha a rotação ARCore e identificar eventual troca/inversão de eixos.
+**Teste recomendado:** na mesma sessão e no mesmo ambiente, parado por 20 s, caminhada lenta por 25–30 s e giro 360° por 20–30 s. Copie os três relatórios. Compare especialmente exposição média/máxima e contagens >20/>30 ms entre TRACKING e PAUSED, junto com Laplaciano, gradiente, Point Cloud e quadros `INSUFFICIENT_FEATURES`. O objetivo é confirmar ou descartar exposição longa como fator associado à perda de detalhes; exposição não é uma medição direta de motion blur.
+
+---
 
 
 ## Versão 0.10.30 — comparação angular IMU x ARCore (somente diagnóstico)
