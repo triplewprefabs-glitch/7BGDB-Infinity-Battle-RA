@@ -11,8 +11,8 @@ android {
         applicationId = "com.energyops.arcore"
         minSdk = 24
         targetSdk = 35
-        versionCode = 53
-        versionName = "0.10.43"
+        versionCode = 54
+        versionName = "0.10.44"
     }
 
     compileOptions {
