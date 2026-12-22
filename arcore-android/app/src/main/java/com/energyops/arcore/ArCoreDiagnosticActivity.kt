@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.27
+ * ENERGY OPS ARCore 0.10.28
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -207,6 +207,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var pausedGyroMax = 0.0
     // ARCore feature-point cloud sampled sparsely to diagnose visual feature availability.
     private var lastFeaturePointSampleNanos = 0L
+    private var featurePointSampleAtNanos = 0L
     private var featurePointCount = -1
     private var featurePointMeanConfidence = Double.NaN
     private var featurePointTrackingSampleCount = 0L
@@ -674,7 +675,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         updateCameraLuminance(frame)
         val now = System.currentTimeMillis()
         val tracking = camera.trackingState
-        updateFeaturePointCloud(frame, tracking)
+        updateFeaturePointCloud(frame, tracking, trackingNameChanged = tracking.name != previousTrackingState)
         recordFrameGyroSample(tracking)
         val trackingName = tracking.toString()
         val priorTrackingName = previousTrackingState
@@ -960,7 +961,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.26\\n" +
+            "ENERGY OPS · ARCORE 0.10.28\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -997,7 +998,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "EP/IMU: %s\\n" +
                 "CAUSA EXPLÍCITA PREDOMINANTE/EP: %s\\n" +
                 "%s\\n" +
-                "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s\\n" +
+                "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s · idade %d ms\\n" +
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
@@ -1045,6 +1046,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failurePresenceSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
             featurePointCount, lastFeaturePointTrackingState,
+            if (featurePointSampleAtNanos > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - featurePointSampleAtNanos) / 1_000_000L).coerceAtLeast(0L) else -1L,
             featurePointTrackingSampleCount,
             if (featurePointTrackingSampleCount > 0) featurePointTrackingTotal.toDouble() / featurePointTrackingSampleCount else 0.0,
             if (featurePointTrackingConfidenceCount > 0) String.format(Locale.US, "%.2f", featurePointTrackingConfidenceSum / featurePointTrackingConfidenceCount) else "N/D",
@@ -1098,13 +1100,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         else durationMs
         val gyroAtRecovery = sensorSnapshot(nowNanos).third
         val pointCountAtRecovery = featurePointCount
+        val pointSampleAgeMs = if (featurePointSampleAtNanos > 0L)
+            ((nowNanos - featurePointSampleAtNanos) / 1_000_000L).coerceAtLeast(0L) else -1L
         if (reference == null) {
             spatialRecoveryNoReferenceCount++
             appendSpatialRecovery(String.format(
-                Locale.US, "%dms · Δ N/D · giro %s · pts %d · SEM_REFERÊNCIA",
+                Locale.US, "%dms · Δ N/D · giro %s · pts %d/%dms · SEM_REFERÊNCIA",
                 durationMs,
                 if (gyroAtRecovery.isFinite()) String.format(Locale.US, "%.3f", gyroAtRecovery) else "N/D",
-                pointCountAtRecovery
+                pointCountAtRecovery, pointSampleAgeMs
             ))
         } else {
             val translationDelta = distanceBetween(reference, pose)
@@ -1131,10 +1135,10 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (durationMs > spatialRecoveryMaxDurationMs) spatialRecoveryMaxDurationMs = durationMs
             appendSpatialRecovery(String.format(
                 Locale.US,
-                "pausa %dms · ref %dms · Δ %.3fm/%.1f° · lim %.3fm/%.0f° · gyro %s · pts %d · %s · BASELINE_BRUTA",
+                "pausa %dms · ref %dms · Δ %.3fm/%.1f° · lim %.3fm/%.0f° · gyro %s · pts %d/%dms · %s · BASELINE_BRUTA",
                 durationMs, referenceAgeMs, translationDelta, rotationDelta, allowedTranslation, allowedRotation,
                 if (gyroAtRecovery.isFinite()) String.format(Locale.US, "%.3f", gyroAtRecovery) else "N/D",
-                pointCountAtRecovery, if (coherent) "COERENTE" else "SALTO"
+                pointCountAtRecovery, pointSampleAgeMs, if (coherent) "COERENTE" else "SALTO"
             ))
         }
         pendingRecoveryStartedAtNanos = 0L
@@ -1350,9 +1354,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun updateFeaturePointCloud(frame: com.google.ar.core.Frame, tracking: TrackingState) {
+    private fun updateFeaturePointCloud(
+        frame: com.google.ar.core.Frame,
+        tracking: TrackingState,
+        trackingNameChanged: Boolean
+    ) {
         val now = android.os.SystemClock.elapsedRealtimeNanos()
-        if (lastFeaturePointSampleNanos > 0L && now - lastFeaturePointSampleNanos < 1_000_000_000L) return
+        // Sample on every TRACKING/PAUSED transition as well as once per second.
+        // Recovery diagnostics can then report a fresh point-cloud count instead of a stale sample.
+        if (!trackingNameChanged && lastFeaturePointSampleNanos > 0L &&
+            now - lastFeaturePointSampleNanos < 1_000_000_000L
+        ) return
         lastFeaturePointSampleNanos = now
 
         var cloud: com.google.ar.core.PointCloud? = null
@@ -1374,6 +1386,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
             }
             featurePointCount = count
+            featurePointSampleAtNanos = now
             lastFeaturePointTrackingState = tracking.name
             val meanConfidence = if (confidenceCount > 0) confidenceSum / confidenceCount else Double.NaN
             if (tracking == TrackingState.TRACKING) {
