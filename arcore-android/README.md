@@ -1,4 +1,21 @@
-# ENERGY OPS ARCore 0.10.34
+# ENERGY OPS ARCore 0.10.35
+
+## Versão 0.10.35 — filtro horizontal simplificado (XZ + yaw)
+
+Esta versão testa a redução das exigências da pose para o uso no jogo, sem tentar reconfigurar o rastreamento interno do ARCore.
+
+- O ARCore continua executando `Session.update()` a cada frame e estimando sua pose 6DoF normalmente.
+- O filtro local de aceitação e recuperação passa a considerar somente deslocamento horizontal nos eixos X/Z e rotação yaw.
+- Variações de altura (Y), inclinação vertical (pitch) e rolagem (roll) deixam de bloquear a aceitação da pose.
+- A distância e a rotação exibidas nos campos DELTA e RECUP passam a representar horizontal/yaw.
+- A orientação completa continua disponível apenas como diagnóstico; não participa do filtro simplificado.
+- A leitura dos sensores permanece diagnóstica e não controla a pose ARCore.
+
+**Objetivo:** verificar se retirar os requisitos verticais e de inclinação da camada de aceitação reduz rejeições e saltos que afetam o uso no jogo. Isso não reduz diretamente o processamento interno do SLAM nem garante que o ARCore entre menos vezes em PAUSED.
+
+**Teste:** em um aparelho, faça parado por 30 s, caminhe lentamente por 30 s e gire 360° por 30 s. Compare FPS TRACK/ACEITA, rejeições, relocalizações e recuperação horizontal/yaw. Depois repita nos dois aparelhos.
+
+---
 
 ## Versão 0.10.34 — frequência de leitura IMU e diagnóstico ARCore
 
