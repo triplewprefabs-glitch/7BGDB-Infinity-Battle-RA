@@ -28,7 +28,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.PrintWriter
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.util.concurrent.Executors
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
@@ -57,7 +58,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.43
+ * ENERGY OPS ARCore 0.10.44
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -126,7 +127,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.43\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.44\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -403,7 +404,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var wifiConnected = false
     @Volatile private var wifiStarted = false
     @Volatile private var peerSocket: Socket? = null
-    @Volatile private var peerWriter: PrintWriter? = null
+    @Volatile private var peerOutput: DataOutputStream? = null
     private var serverSocket: ServerSocket? = null
     private var nsdManager: NsdManager? = null
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
@@ -987,31 +988,60 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Synchronized
     private fun establishWifiPeer(socket: Socket) {
         if (wifiConnected) { try { socket.close() } catch (_: Exception) {}; return }
-        peerSocket = socket
-        peerWriter = PrintWriter(socket.getOutputStream(), true)
-        wifiConnected = true
+        try {
+            socket.tcpNoDelay = true
+            socket.keepAlive = true
+            peerSocket = socket
+            peerOutput = DataOutputStream(socket.getOutputStream())
+            wifiConnected = true
+        } catch (_: Exception) {
+            try { socket.close() } catch (_: Exception) {}
+            wifiConnected = false
+            updateConnectionUi("Falha ao abrir canal de jogo. Tente novamente.")
+            return
+        }
         updateConnectionUi("JOGADOR CONECTADO! Entrando no combate…")
         runOnUiThread {
             connectionPanel.visibility = android.view.View.GONE
             Toast.makeText(this, "MULTIPLAYER WI-FI CONECTADO", Toast.LENGTH_LONG).show()
         }
         networkExecutor.execute {
+            var disconnectReason = "O outro aparelho encerrou a conexão."
             try {
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                while (true) {
-                    val message = reader.readLine() ?: break
-                    if (message == "FIRE") remoteFireRequested.set(true)
+                val input = DataInputStream(socket.getInputStream())
+                while (!socket.isClosed) {
+                    when (input.readUTF()) {
+                        "FIRE" -> remoteFireRequested.set(true)
+                        "PING" -> synchronized(socket) {
+                            if (peerSocket === socket && !socket.isClosed) {
+                                peerOutput?.writeUTF("PONG")
+                                peerOutput?.flush()
+                            }
+                        }
+                        "PONG" -> Unit
+                    }
                 }
-            } catch (_: Exception) {
+            } catch (_: java.io.EOFException) {
+                disconnectReason = "O outro aparelho fechou o canal de jogo."
+            } catch (e: Exception) {
+                disconnectReason = "Falha no canal Wi-Fi: " + (e.message ?: e.javaClass.simpleName)
             } finally {
-                wifiConnected = false
-                peerSocket = null
-                peerWriter = null
-                runOnUiThread {
-                    if (!isFinishing) {
-                        connectionPanel.visibility = android.view.View.VISIBLE
-                        updateConnectionUi("Conexão encerrada. Toque para procurar novamente.")
-                        wifiStarted = false
+                val ownsCurrentConnection = synchronized(this) {
+                    if (peerSocket === socket) {
+                        wifiConnected = false
+                        peerSocket = null
+                        peerOutput = null
+                        true
+                    } else false
+                }
+                try { socket.close() } catch (_: Exception) {}
+                if (ownsCurrentConnection) {
+                    runOnUiThread {
+                        if (!isFinishing) {
+                            connectionPanel.visibility = android.view.View.VISIBLE
+                            updateConnectionUi(disconnectReason + " Toque para procurar novamente.")
+                            wifiStarted = false
+                        }
                     }
                 }
             }
@@ -1019,9 +1049,20 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun sendMultiplayerFire() {
-        if (wifiConnected) peerWriter?.println("FIRE")
+        val socket = peerSocket ?: return
+        synchronized(socket) {
+            try {
+                if (wifiConnected && !socket.isClosed) {
+                    val output = peerOutput ?: return
+                    output.writeUTF("FIRE")
+                    output.flush()
+                }
+            } catch (e: Exception) {
+                updateConnectionUi("Falha ao enviar disparo: " + (e.message ?: e.javaClass.simpleName))
+                try { socket.close() } catch (_: Exception) {}
+            }
+        }
     }
-
     private fun stopWifiMultiplayer() {
         wifiStarted = false
         wifiConnected = false
