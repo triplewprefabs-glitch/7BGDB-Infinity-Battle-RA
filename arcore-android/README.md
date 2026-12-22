@@ -1,4 +1,22 @@
-# ENERGY OPS ARCore 0.10.32
+# ENERGY OPS ARCore 0.10.33
+
+## Versão 0.10.33 — teste visual de esfera de energia
+
+Adiciona um protótipo local de disparo em RA para avaliar a mecânica simplificada de projétil:
+
+- Botão **DISPARAR ESFERA DE ENERGIA** na interface.
+- No toque, captura a última pose de câmera válida em TRACKING e calcula uma origem ligeiramente à frente da câmera e a direção reta de disparo.
+- A esfera azul luminosa percorre uma trajetória fixa de até 8 metros, a 18 m/s, com diâmetro visual aproximado de 12 cm.
+- A posição ao longo da trajetória é calculada pelo tempo decorrido desde o disparo. Não há nova leitura de pose para recalcular a trajetória.
+- O desenho usa a matriz de câmera atual apenas para projetar a esfera no visor. Se o ARCore entrar em PAUSED, a esfera não é redesenhada até o tracking voltar; o relógio do projétil continua e o disparo expira normalmente.
+- Este teste é **local e visual**: ainda não há adversários, colisão, dano ou sincronização multiplayer. O disparo é aceito somente quando a última pose capturada está em TRACKING.
+- Não altera câmera, resolução, FPS, foco, configuração ARCore, filtros ou critérios de aceitação de pose.
+
+**Teste:** instale a versão, mantenha o aparelho em TRACKING, aponte para uma área livre e toque em DISPARAR ESFERA DE ENERGIA. Experimente parado e durante uma rotação lenta. Observe se a esfera segue uma linha reta e se não salta quando o aparelho se move. Envie o relato e, se possível, um vídeo curto.
+
+---
+
+## Versão 0.10.32 — metadados reais de exposição da câmera (somente diagnóstico)
 
 ## Versão 0.10.32 — metadados reais de exposição da câmera (somente diagnóstico)
 
