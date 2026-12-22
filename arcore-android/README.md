@@ -1,4 +1,15 @@
-# ENERGY OPS ARCore 0.10.27
+# ENERGY OPS ARCore 0.10.29
+
+## Versão 0.10.29 — foco padrão do ARCore para tracking
+
+O teste 0.10.28 mostrou 98 quadros com `INSUFFICIENT_FEATURES`, Point Cloud média de 2,5 pontos em TRACKING e foco explicitamente configurado como AUTO. A documentação oficial do ARCore recomenda manter o modo de foco padrão da sessão para obter o melhor tracking; AUTO é indicado quando o app captura fotos ou vídeos.
+
+- Removida a configuração explícita `Config.FocusMode.AUTO`.
+- A sessão passa a preservar o foco padrão fornecido pelo ARCore (normalmente FIXED, dependendo do dispositivo).
+- O relatório continua exibindo o modo de foco configurado, para confirmar o comportamento real do aparelho.
+- Não altera resolução, FPS, modo BLOCKING, Point Cloud, filtros, limites ou critérios de aceitação de pose.
+
+**Validação:** instalar a 0.10.29 e repetir somente uma caminhada de 30–35 segundos no mesmo ambiente e com iluminação semelhante ao teste 0.10.28. Comparar FPS TRACK, episódios PAUSED, quadros `INSUFFICIENT_FEATURES`, média de Point Cloud e recuperações SALTO/SEM_POSE. Não fazer os testes parado e giro nesta rodada.
 
 ## Versão 0.10.28 — amostragem de Point Cloud alinhada às transições
 
