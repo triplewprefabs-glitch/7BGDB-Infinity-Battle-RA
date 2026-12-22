@@ -57,7 +57,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.42
+ * ENERGY OPS ARCore 0.10.43
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -126,7 +126,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.41\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.43\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -618,7 +618,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         // Do not count time while Android has the app in the background.
         lastActiveFrameAtNanos = 0L
         sensorManager.unregisterListener(this)
-        stopWifiMultiplayer()
+        // A conexão TCP é independente da câmera: não derrube o multiplayer
+        // quando o Android pausa temporariamente a Activity/GLSurfaceView.
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
