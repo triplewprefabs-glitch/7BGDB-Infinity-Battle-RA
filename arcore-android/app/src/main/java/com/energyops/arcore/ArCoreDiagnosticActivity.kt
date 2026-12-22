@@ -12,6 +12,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.Gravity
@@ -38,6 +39,7 @@ import java.nio.FloatBuffer
 import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.acos
@@ -372,6 +374,23 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val movingGyroThreshold = 0.09
     private val stationaryHoldNanos = 1_500_000_000L
 
+    private data class ArProjectile(val position: FloatArray, val velocity: FloatArray, var ageSeconds: Float = 0f)
+    private val fireRequested = AtomicBoolean(false)
+    private val lastCameraPose = AtomicReference<Pose?>(null)
+    private val projectiles = ArrayList<ArProjectile>()
+    private var projectileProgram = 0
+    private var projectilePositionHandle = -1
+    private var projectileMvpHandle = -1
+    private var projectileColorHandle = -1
+    private var projectileVertices: FloatBuffer? = null
+    private var projectileVertexCount = 0
+    private val projectileViewMatrix = FloatArray(16)
+    private val projectileProjectionMatrix = FloatArray(16)
+    private val projectileModelMatrix = FloatArray(16)
+    private val projectileMvpMatrix = FloatArray(16)
+    private var lastProjectileFrameNanos = 0L
+    private val projectileShotCount = java.util.concurrent.atomic.AtomicInteger(0)
+
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
     ))
@@ -444,6 +463,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val sensorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         addCopyButton(sensorRow, "IMU: alternar 50/30/20/15 Hz") {
             cycleSensorRate()
+        }
+        addCopyButton(sensorRow, "DISPARAR ESFERA 3D") {
+            if (lastCameraPose.get() == null) {
+                Toast.makeText(this, "Aguardando pose TRACKING do ARCore.", Toast.LENGTH_SHORT).show()
+            } else {
+                fireRequested.set(true)
+            }
         }
         copyPanel.addView(sensorRow)
         copyPanel.addView(firstRow)
@@ -859,6 +885,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         cameraTextureId = createExternalTexture()
         cameraProgram = createCameraProgram()
+        createProjectileRenderer()
         positionHandle = GLES20.glGetAttribLocation(cameraProgram, "a_Position")
         texCoordHandle = GLES20.glGetAttribLocation(cameraProgram, "a_TexCoord")
         textureHandle = GLES20.glGetUniformLocation(cameraProgram, "u_Texture")
@@ -894,6 +921,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
+            if (camera.trackingState == TrackingState.TRACKING) lastCameraPose.set(camera.pose)
+            else lastCameraPose.set(null)
+            drawProjectiles(camera)
             val cameraFrameTimestamp = frame.timestamp
 
             // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
@@ -1866,6 +1896,101 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private fun yawDeltaDegrees(a: Pose, b: Pose): Double {
         val raw = (yawDegrees(b) - yawDegrees(a) + 540.0) % 360.0 - 180.0
         return abs(raw)
+    }
+
+    private fun createProjectileRenderer() {
+        val vertex = """
+            attribute vec4 a_Position;
+            uniform mat4 u_Mvp;
+            void main() { gl_Position = u_Mvp * a_Position; }
+        """.trimIndent()
+        val fragment = """
+            precision mediump float;
+            uniform vec4 u_Color;
+            void main() { gl_FragColor = u_Color; }
+        """.trimIndent()
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
+        projectileProgram = GLES20.glCreateProgram()
+        GLES20.glAttachShader(projectileProgram, vs)
+        GLES20.glAttachShader(projectileProgram, fs)
+        GLES20.glLinkProgram(projectileProgram)
+        val linked = IntArray(1)
+        GLES20.glGetProgramiv(projectileProgram, GLES20.GL_LINK_STATUS, linked, 0)
+        if (linked[0] == 0) throw IllegalStateException("Falha no shader dos projéteis: ${GLES20.glGetProgramInfoLog(projectileProgram)}")
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        projectilePositionHandle = GLES20.glGetAttribLocation(projectileProgram, "a_Position")
+        projectileMvpHandle = GLES20.glGetUniformLocation(projectileProgram, "u_Mvp")
+        projectileColorHandle = GLES20.glGetUniformLocation(projectileProgram, "u_Color")
+        val vertices = ArrayList<Float>()
+        val rings = 12
+        val sectors = 16
+        for (r in 0 until rings) {
+            val lat0 = Math.PI * (-0.5 + r.toDouble() / rings)
+            val lat1 = Math.PI * (-0.5 + (r + 1).toDouble() / rings)
+            for (s in 0 until sectors) {
+                val lon0 = 2.0 * Math.PI * s / sectors
+                val lon1 = 2.0 * Math.PI * (s + 1).toDouble() / sectors
+                fun point(lat: Double, lon: Double) {
+                    vertices.add((kotlin.math.cos(lat) * kotlin.math.cos(lon)).toFloat())
+                    vertices.add(kotlin.math.sin(lat).toFloat())
+                    vertices.add((kotlin.math.cos(lat) * kotlin.math.sin(lon)).toFloat())
+                }
+                point(lat0, lon0); point(lat1, lon0); point(lat1, lon1)
+                point(lat0, lon0); point(lat1, lon1); point(lat0, lon1)
+            }
+        }
+        projectileVertexCount = vertices.size / 3
+        projectileVertices = floatBuffer(vertices.toFloatArray())
+    }
+
+    private fun drawProjectiles(camera: Camera) {
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val dt = if (lastProjectileFrameNanos > 0L)
+            ((now - lastProjectileFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f) else 0f
+        lastProjectileFrameNanos = now
+
+        if (fireRequested.compareAndSet(true, false)) {
+            val pose = lastCameraPose.get()
+            if (pose != null && camera.trackingState == TrackingState.TRACKING) {
+                val origin = pose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
+                val direction = pose.rotateVector(floatArrayOf(0f, 0f, -1f))
+                projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
+                projectileShotCount.incrementAndGet()
+            }
+        }
+
+        if (projectileProgram == 0 || projectileVertices == null) return
+        val iterator = projectiles.iterator()
+        while (iterator.hasNext()) {
+            val p = iterator.next()
+            p.ageSeconds += dt
+            for (axis in 0..2) p.position[axis] += p.velocity[axis] * dt
+            if (p.ageSeconds > 2.5f) iterator.remove()
+        }
+
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        camera.getViewMatrix(projectileViewMatrix, 0)
+        camera.getProjectionMatrix(projectileProjectionMatrix, 0, 0.1f, 30f)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(true)
+        GLES20.glUseProgram(projectileProgram)
+        val vertices = projectileVertices!!
+        for (p in projectiles) {
+            Matrix.setIdentityM(projectileModelMatrix, 0)
+            Matrix.translateM(projectileModelMatrix, 0, p.position[0], p.position[1], p.position[2])
+            Matrix.scaleM(projectileModelMatrix, 0, 0.075f, 0.075f, 0.075f)
+            Matrix.multiplyMM(projectileMvpMatrix, 0, projectileViewMatrix, 0, projectileModelMatrix, 0)
+            Matrix.multiplyMM(projectileMvpMatrix, 0, projectileProjectionMatrix, 0, projectileMvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(projectileMvpHandle, 1, false, projectileMvpMatrix, 0)
+            GLES20.glUniform4f(projectileColorHandle, 0f, 0.88f, 1f, 1f)
+            vertices.position(0)
+            GLES20.glEnableVertexAttribArray(projectilePositionHandle)
+            GLES20.glVertexAttribPointer(projectilePositionHandle, 3, GLES20.GL_FLOAT, false, 0, vertices)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, projectileVertexCount)
+            GLES20.glDisableVertexAttribArray(projectilePositionHandle)
+        }
     }
 
     private fun drawCameraBackground(frame: com.google.ar.core.Frame) {
