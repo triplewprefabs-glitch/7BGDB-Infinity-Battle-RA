@@ -412,74 +412,40 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         statusView = TextView(this).apply {
-            text = status.get()
-            textSize = 7.5f
-            setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0xD908111D.toInt())
-            setPadding(7, 7, 7, 7)
-            gravity = Gravity.TOP or Gravity.START
-            typeface = android.graphics.Typeface.MONOSPACE
-            includeFontPadding = false
-            setLineSpacing(0f, 0.88f)
-            setHorizontallyScrolling(false)
+            visibility = android.view.View.GONE
         }
         val root = FrameLayout(this)
         root.addView(glView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        root.addView(statusView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ))
 
-        // Quatro controles compactos: cada teste salva e copia seu retrato
-        // diagnóstico; o quarto reúne os três retratos salvos.
-        val copyPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(5, 3, 5, 5)
-            setBackgroundColor(0xCC08111D.toInt())
-        }
-        val firstRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun addCopyButton(row: LinearLayout, label: String, weight: Float = 1f, action: () -> Unit) {
-            val button = Button(this).apply {
-                text = label
-                textSize = 13f
-                isAllCaps = false
-                setPadding(dp(5), dp(3), dp(5), dp(3))
-                minHeight = dp(52)
-                setOnClickListener { action() }
-            }
-            row.addView(button, LinearLayout.LayoutParams(0, dp(56), weight).apply {
-                setMargins(2, 1, 2, 1)
-            })
-        }
-        addCopyButton(firstRow, "Copiar parado") { saveAndCopyTest("PARADO") }
-        addCopyButton(firstRow, "Copiar caminhando") { saveAndCopyTest("CAMINHANDO") }
-        addCopyButton(secondRow, "Copiar 360°") { saveAndCopyTest("GIRO 360°") }
-        addCopyButton(secondRow, "Copiar os 3 juntos") { copyAllTests() }
-        val sensorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        addCopyButton(sensorRow, "IMU: alternar 50/30/20/15 Hz") {
-            cycleSensorRate()
-        }
-        addCopyButton(sensorRow, "DISPARAR ESFERA 3D") {
-            if (lastCameraPose.get() == null) {
-                Toast.makeText(this, "Aguardando pose TRACKING do ARCore.", Toast.LENGTH_SHORT).show()
-            } else {
-                fireRequested.set(true)
+        // Interface mínima: sem textos ou painéis de diagnóstico sobre a câmera.
+        // O único controle visível é um botão discreto para disparar a esfera.
+        val fireButton = Button(this).apply {
+            text = "●"
+            textSize = 22f
+            contentDescription = "Disparar esfera 3D"
+            isAllCaps = false
+            alpha = 0.65f
+            setPadding(dp(8), 0, dp(8), 0)
+            minWidth = dp(52)
+            minHeight = dp(48)
+            setOnClickListener {
+                if (lastCameraPose.get() == null) {
+                    Toast.makeText(this@ArCoreDiagnosticActivity, "Aguardando rastreamento ARCore.", Toast.LENGTH_SHORT).show()
+                } else {
+                    fireRequested.set(true)
+                }
             }
         }
-        copyPanel.addView(sensorRow)
-        copyPanel.addView(firstRow)
-        copyPanel.addView(secondRow)
-        root.addView(copyPanel, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        ))
+        root.addView(fireButton, FrameLayout.LayoutParams(
+            dp(56), dp(52), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            bottomMargin = dp(18)
+        })
         setContentView(root)
+
     }
 
     override fun onResume() {
