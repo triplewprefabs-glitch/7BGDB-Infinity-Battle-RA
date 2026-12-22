@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.33 adds a local AR energy-sphere projectile visual test.
+# 0.10.34 adds configurable IMU sampling-rate diagnostics.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.33-debug
+          name: energy-ops-arcore-0.10.34-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
