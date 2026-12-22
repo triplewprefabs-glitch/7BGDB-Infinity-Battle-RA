@@ -1,4 +1,19 @@
-# ENERGY OPS ARCore 0.10.35
+# ENERGY OPS ARCore 0.10.36
+
+## Versão 0.10.36 — continuidade inercial curta durante perda de tracking
+
+Mantém o filtro local simplificado XZ + yaw e acrescenta uma estimativa inercial limitada para investigar a continuidade durante interrupções breves do ARCore.
+
+- Ao entrar em PAUSED, usa a última pose TRACKING válida como referência inicial de yaw.
+- Durante até 600 ms, integra somente a componente yaw do giroscópio, usando timestamps reais dos eventos e descartando intervalos acima de 50 ms.
+- A estimativa é diagnóstica e explicitamente identificada como estimada; não substitui a pose ARCore nem é apresentada como posição rastreada.
+- A posição horizontal permanece congelada durante a perda. Não há integração dupla do acelerômetro nem estimativa artificial de deslocamento.
+- Ao recuperar TRACKING, a estimativa inercial é desativada e a pose ARCore volta a ser a referência.
+- Não altera a configuração de câmera, resolução, FPS ou processamento interno do SLAM.
+
+**Teste:** repetir parado por 30 s, caminhada lenta por 30 s e giro 360° por 30 s. Enviar os três relatórios. Durante PAUSED, observar o campo CONTINUIDADE IMU: se mostra YAW ESTIMADO e por quanto tempo, se expira antes de 600 ms por gap de sensor e se a recuperação TRACKING retorna sem saltos. A estimativa de yaw é experimental e não deve ainda controlar avatares nem disparos.
+
+---
 
 ## Versão 0.10.35 — filtro horizontal simplificado (XZ + yaw)
 
