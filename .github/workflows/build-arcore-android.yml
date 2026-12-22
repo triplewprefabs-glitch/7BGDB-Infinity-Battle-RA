@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.43 keeps Nearby/Bluetooth with NSD discovery and direct TCP over the same Wi-Fi LAN.
+# 0.10.43 keeps the NSD discovery and direct TCP connection active independently of the ARCore camera lifecycle.
 
 on:
   workflow_dispatch:
