@@ -1032,7 +1032,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     override fun onDestroy() {
-        stopNearbyMultiplayer()
+        stopWifiMultiplayer()
+        networkExecutor.shutdownNow()
         try { arSession?.close() } catch (_: Exception) {}
         arSession = null
         super.onDestroy()
