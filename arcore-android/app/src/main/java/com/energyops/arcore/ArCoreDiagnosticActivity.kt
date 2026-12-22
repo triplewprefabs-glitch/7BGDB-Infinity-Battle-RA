@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.30
+ * ENERGY OPS ARCore 0.10.31
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.30\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.31\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -232,7 +232,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     // Diagnostic-only gyro integration; never drives or corrects the ARCore pose.
     private var gyroIntegrationLastTimestampNanos = 0L
     private var gyroIntegratedAngleRad = 0.0
+    // Quaternion integrating the three remapped gyro axes between ARCore frames.
+    private var gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
     private var gyroIntegratedSamples = 0L
+    private var gyroAxisComparisonSamples = 0L
+    private var gyroAxisErrorAngleSumDeg = 0.0
+    private var gyroAxisErrorAngleMaxDeg = 0.0
+    private var gyroAxisErrorXSumDeg = 0.0
+    private var gyroAxisErrorYSumDeg = 0.0
+    private var gyroAxisErrorZSumDeg = 0.0
+    private var gyroAxisGapCount = 0L
+    private var gyroAxisSkippedCount = 0L
     private var gyroIntegrationGapCount = 0L
     private var gyroComparisonPose: Pose? = null
     private var gyroComparisonSamples = 0L
@@ -457,6 +467,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         synchronized(sensorLock) {
             gyroComparisonPose = null
             gyroIntegratedAngleRad = 0.0
+            gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
             gyroIntegratedSamples = 0L
             gyroIntegrationLastTimestampNanos = 0L
         }
@@ -530,8 +541,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                         } else {
                             gyroIntegrationGapCount++
                             gyroIntegratedAngleRad = 0.0
+                            gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
                             gyroIntegratedSamples = 0L
+                            gyroAxisGapCount++
                         }
+                        val mapped = remapGyroToDisplayAxes(values[0].toDouble(), values[1].toDouble(), values[2].toDouble())
+                        gyroIntegratedQuaternion = integrateQuaternion(
+                            gyroIntegratedQuaternion, mapped[0], mapped[1], mapped[2], dtNanos / 1_000_000_000.0
+                        )
                     }
                     gyroIntegrationLastTimestampNanos = event.timestamp
                     lastGyroNanos = event.timestamp
@@ -543,13 +560,68 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    // Compare rotation magnitudes because sensor and camera axes have different
-    // mounting conventions. This remains diagnostic-only.
+    // Rotate device-sensor gyro axes into the current display-oriented frame.
+    // This mapping is diagnostic and is validated against ARCore on-device.
+    private fun remapGyroToDisplayAxes(x: Double, y: Double, z: Double): DoubleArray {
+        return when (currentDisplayRotation()) {
+            Surface.ROTATION_90 -> doubleArrayOf(y, -x, z)
+            Surface.ROTATION_180 -> doubleArrayOf(-x, -y, z)
+            Surface.ROTATION_270 -> doubleArrayOf(-y, x, z)
+            else -> doubleArrayOf(x, y, z)
+        }
+    }
+
+    private fun integrateQuaternion(q: FloatArray, wx: Double, wy: Double, wz: Double, dt: Double): FloatArray {
+        val speed = kotlin.math.sqrt(wx * wx + wy * wy + wz * wz)
+        if (!speed.isFinite() || speed < 1e-9 || dt <= 0.0) return q
+        val halfAngle = speed * dt * 0.5
+        val scale = kotlin.math.sin(halfAngle) / speed
+        val delta = floatArrayOf(
+            (wx * scale).toFloat(), (wy * scale).toFloat(), (wz * scale).toFloat(),
+            kotlin.math.cos(halfAngle).toFloat()
+        )
+        return normalizeQuaternion(multiplyQuaternion(q, delta))
+    }
+
+    private fun multiplyQuaternion(a: FloatArray, b: FloatArray): FloatArray {
+        val ax = a[0]; val ay = a[1]; val az = a[2]; val aw = a[3]
+        val bx = b[0]; val by = b[1]; val bz = b[2]; val bw = b[3]
+        return floatArrayOf(
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz
+        )
+    }
+
+    private fun normalizeQuaternion(q: FloatArray): FloatArray {
+        val norm = kotlin.math.sqrt(q.sumOf { (it * it).toDouble() })
+        if (!norm.isFinite() || norm < 1e-9) return floatArrayOf(0f, 0f, 0f, 1f)
+        return FloatArray(4) { (q[it] / norm).toFloat() }
+    }
+
+    private fun inverseQuaternion(q: FloatArray): FloatArray =
+        floatArrayOf(-q[0], -q[1], -q[2], q[3])
+
+    private fun quaternionRotationVectorDegrees(input: FloatArray): DoubleArray {
+        var q = normalizeQuaternion(input)
+        if (q[3] < 0f) q = FloatArray(4) { -q[it] }
+        val w = q[3].toDouble().coerceIn(-1.0, 1.0)
+        val angle = 2.0 * acos(w)
+        val sinHalf = kotlin.math.sqrt(max(0.0, 1.0 - w * w))
+        if (sinHalf < 1e-7 || !angle.isFinite()) return doubleArrayOf(0.0, 0.0, 0.0)
+        val factor = Math.toDegrees(angle) / sinHalf
+        return doubleArrayOf(q[0] * factor, q[1] * factor, q[2] * factor)
+    }
+
+    // Compare full 3-axis gyro-integrated delta quaternion with ARCore's
+    // display-oriented camera delta. Diagnostic only: never changes the pose.
     private fun updateGyroArcoreComparison(tracking: TrackingState, pose: Pose) {
         synchronized(sensorLock) {
             if (tracking != TrackingState.TRACKING || !isValidPose(pose)) {
                 gyroComparisonPose = null
                 gyroIntegratedAngleRad = 0.0
+                gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
                 gyroIntegratedSamples = 0L
                 return
             }
@@ -557,6 +629,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             gyroComparisonPose = pose
             if (previous == null) {
                 gyroIntegratedAngleRad = 0.0
+                gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
                 gyroIntegratedSamples = 0L
                 return
             }
@@ -570,10 +643,37 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 gyroComparisonArcoreAngleSumDeg += arcoreAngleDeg
                 gyroComparisonAbsoluteErrorSumDeg += error
                 if (error > gyroComparisonMaxAbsoluteErrorDeg) gyroComparisonMaxAbsoluteErrorDeg = error
+
+                val previousQ = previous.rotationQuaternion
+                val currentQ = pose.rotationQuaternion
+                val arcoreDelta = normalizeQuaternion(multiplyQuaternion(
+                    inverseQuaternion(previousQ), currentQ
+                ))
+                val imuDelta = normalizeQuaternion(gyroIntegratedQuaternion)
+                val errorDelta = normalizeQuaternion(multiplyQuaternion(inverseQuaternion(imuDelta), arcoreDelta))
+                val errorVector = quaternionRotationVectorDegrees(errorDelta)
+                val imuVector = quaternionRotationVectorDegrees(imuDelta)
+                val arcoreVector = quaternionRotationVectorDegrees(arcoreDelta)
+                val vectorErrorX = abs(arcoreVector[0] - imuVector[0])
+                val vectorErrorY = abs(arcoreVector[1] - imuVector[1])
+                val vectorErrorZ = abs(arcoreVector[2] - imuVector[2])
+                val angularError = kotlin.math.sqrt(errorVector.sumOf { it * it })
+                if (angularError.isFinite()) {
+                    gyroAxisComparisonSamples++
+                    gyroAxisErrorAngleSumDeg += angularError
+                    gyroAxisErrorAngleMaxDeg = max(gyroAxisErrorAngleMaxDeg, angularError)
+                    gyroAxisErrorXSumDeg += vectorErrorX
+                    gyroAxisErrorYSumDeg += vectorErrorY
+                    gyroAxisErrorZSumDeg += vectorErrorZ
+                } else {
+                    gyroAxisSkippedCount++
+                }
             } else {
                 gyroComparisonSkippedCount++
+                gyroAxisSkippedCount++
             }
             gyroIntegratedAngleRad = 0.0
+            gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
             gyroIntegratedSamples = 0L
         }
     }
@@ -743,7 +843,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val tracking = camera.trackingState
         updateFeaturePointCloud(frame, tracking, trackingNameChanged = tracking.name != previousTrackingState)
         recordFrameGyroSample(tracking)
-        updateGyroArcoreComparison(tracking, camera.pose)
+        updateGyroArcoreComparison(tracking, camera.displayOrientedPose)
         val trackingName = tracking.toString()
         val priorTrackingName = previousTrackingState
         val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
@@ -1028,7 +1128,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.29\\n" +
+            "ENERGY OPS · ARCORE 0.10.31\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
@@ -1069,6 +1169,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
                 "GIRO IMU x ARCORE: amostras %d · IMU média %.1f° · ARCore média %.1f° · erro médio %.1f° · máx. %.1f° · gaps %d · ignoradas %d\\n" +
+                "ORIENTAÇÃO 3 EIXOS: amostras %d · erro angular médio/máx %.1f°/%.1f° · erro XYZ médio %.1f°/%.1f°/%.1f° · gaps %d · ignoradas %d\\n" +
                 "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
                 "CADÊNCIA CÂMERA: intervalo médio %s ms · máx. %s ms · >50ms:%d · >100ms:%d\\n" +
                 "GIRO POR FRAME: média/máx %s/%s rad/s · TRACKING %s/%s · PAUSED %s/%s\\n" +
@@ -1130,6 +1231,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             gyroComparisonMaxAbsoluteErrorDeg,
             gyroIntegrationGapCount,
             gyroComparisonSkippedCount,
+            gyroAxisComparisonSamples,
+            if (gyroAxisComparisonSamples > 0) gyroAxisErrorAngleSumDeg / gyroAxisComparisonSamples else 0.0,
+            gyroAxisErrorAngleMaxDeg,
+            if (gyroAxisComparisonSamples > 0) gyroAxisErrorXSumDeg / gyroAxisComparisonSamples else 0.0,
+            if (gyroAxisComparisonSamples > 0) gyroAxisErrorYSumDeg / gyroAxisComparisonSamples else 0.0,
+            if (gyroAxisComparisonSamples > 0) gyroAxisErrorZSumDeg / gyroAxisComparisonSamples else 0.0,
+            gyroAxisGapCount,
+            gyroAxisSkippedCount,
             if (cameraLaplacianVariance.isFinite()) String.format(Locale.US, "%.1f", cameraLaplacianVariance) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalSumMs / cameraIntervalCount) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalMaxMs) else "N/D",
