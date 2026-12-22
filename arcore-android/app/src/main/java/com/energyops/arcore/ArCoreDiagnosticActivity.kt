@@ -50,6 +50,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.EnumSet
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
@@ -407,7 +408,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var nearbyStarted = false
     private val nearbyClient by lazy { Nearby.getConnectionsClient(this) }
     private val nearbyServiceId = "com.energyops.arcore.multiplayer"
-    private val nearbyStrategy = Strategy.P2P_POINT_TO_POINT
+    private val nearbyStrategy = Strategy.P2P_CLUSTER
+    private val nearbyDeviceId: String by lazy { Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: UUID.randomUUID().toString() }
+    private val connectionRequestPending = AtomicBoolean(false)
 
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
@@ -877,29 +880,28 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun startNearbyMultiplayer() {
-        if (nearbyStarted) return
+        if (nearbyStarted || connectedEndpointId != null) return
         nearbyStarted = true
-        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: android.os.Build.MODEL
-        val isAdvertiser = (deviceId.hashCode() and 1) == 0
-        if (isAdvertiser) {
-            nearbyClient.startAdvertising(android.os.Build.MODEL, nearbyServiceId, nearbyConnectionCallback,
-                AdvertisingOptions.Builder().setStrategy(nearbyStrategy).build())
-                .addOnFailureListener { nearbyStarted = false; runOnUiThread { Toast.makeText(this, "Falha ao iniciar multiplayer próximo.", Toast.LENGTH_LONG).show() } }
-        } else {
-            nearbyClient.startDiscovery(nearbyServiceId, nearbyDiscoveryCallback,
-                DiscoveryOptions.Builder().setStrategy(nearbyStrategy).build())
-                .addOnFailureListener { nearbyStarted = false; runOnUiThread { Toast.makeText(this, "Falha ao procurar outro aparelho.", Toast.LENGTH_LONG).show() } }
-        }
+        // Ambos anunciam e descobrem; o ID estável escolhe um único iniciador por par.
+        nearbyClient.startAdvertising(nearbyDeviceId, nearbyServiceId, nearbyConnectionCallback,
+            AdvertisingOptions.Builder().setStrategy(nearbyStrategy).build())
+            .addOnFailureListener { runOnUiThread { Toast.makeText(this, "Falha ao anunciar multiplayer.", Toast.LENGTH_LONG).show() } }
+        nearbyClient.startDiscovery(nearbyServiceId, nearbyDiscoveryCallback,
+            DiscoveryOptions.Builder().setStrategy(nearbyStrategy).build())
+            .addOnFailureListener { runOnUiThread { Toast.makeText(this, "Falha ao procurar outro aparelho.", Toast.LENGTH_LONG).show() } }
     }
 
     private val nearbyDiscoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: com.google.android.gms.nearby.connection.DiscoveredEndpointInfo) {
-            nearbyClient.requestConnection(android.os.Build.MODEL, endpointId, nearbyConnectionCallback)
-                .addOnFailureListener { runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Falha ao solicitar conexão.", Toast.LENGTH_SHORT).show() } }
+            if (nearbyDeviceId >= info.endpointName || !connectionRequestPending.compareAndSet(false, true)) return
+            nearbyClient.requestConnection(nearbyDeviceId, endpointId, nearbyConnectionCallback)
+                .addOnFailureListener {
+                    connectionRequestPending.set(false)
+                    runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Falha ao solicitar conexão.", Toast.LENGTH_SHORT).show() }
+                }
         }
         override fun onEndpointLost(endpointId: String) {}
     }
-
     private val nearbyConnectionCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             nearbyClient.acceptConnection(endpointId, nearbyPayloadCallback)
@@ -912,12 +914,20 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 nearbyClient.stopAdvertising()
             } else {
                 connectedEndpointId = null
+                connectionRequestPending.set(false)
                 runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Conexão multiplayer não concluída.", Toast.LENGTH_SHORT).show() }
             }
         }
         override fun onDisconnected(endpointId: String) {
-            if (connectedEndpointId == endpointId) connectedEndpointId = null
-            runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Multiplayer desconectado.", Toast.LENGTH_SHORT).show() }
+            if (connectedEndpointId == endpointId) {
+                connectedEndpointId = null
+                connectionRequestPending.set(false)
+                nearbyStarted = false
+                runOnUiThread {
+                    Toast.makeText(this@ArCoreDiagnosticActivity, "Multiplayer desconectado.", Toast.LENGTH_SHORT).show()
+                    startNearbyMultiplayer()
+                }
+            }
         }
     }
 
@@ -936,6 +946,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private fun stopNearbyMultiplayer() {
         nearbyStarted = false
         connectedEndpointId = null
+        connectionRequestPending.set(false)
         try { nearbyClient.stopAllEndpoints() } catch (_: Exception) {}
         try { nearbyClient.stopAdvertising() } catch (_: Exception) {}
         try { nearbyClient.stopDiscovery() } catch (_: Exception) {}
