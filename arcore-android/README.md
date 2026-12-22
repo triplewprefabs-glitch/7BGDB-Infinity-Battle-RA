@@ -1,33 +1,19 @@
 # ENERGY OPS ARCore 0.10.27
 
-## Versão 0.10.27 — referência imediata da última pose bruta
+## Versão 0.10.28 — amostragem de Point Cloud alinhada às transições
 
-Mantém a câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.26.
+Corrige o rótulo de versão do relatório e torna a leitura da Point Cloud mais útil para investigar as recuperações de tracking:
 
-Corrige a interpretação do diagnóstico de continuidade espacial:
-- A referência da recuperação passa a ser a última pose bruta válida em TRACKING imediatamente antes da interrupção, mesmo quando o filtro de movimento não aceitou essa pose. A referência não substitui nem modifica a última pose confiável usada pelos filtros.
-- Mede separadamente a duração em PAUSED e a idade da referência (tempo entre o último quadro TRACKING válido e a primeira pose válida após a recuperação).
-- O limite translacional diagnóstico passa a considerar a idade real da referência, com velocidade plausível máxima de 5 m/s e janela limitada a 500 ms. Isso evita classificar movimento ocorrido antes da pausa como salto de relocalização.
-- A classificação continua sendo apenas diagnóstica; nenhum filtro, tolerância de aceitação, câmera, FPS ou lógica de movimento foi alterado.
-- O registro identifica explicitamente **BASELINE_BRUTA**, não BASELINE_ACEITA, pois a primeira pose válida de recuperação é medida antes da decisão do filtro.
-- A referência bruta é limpa quando o aplicativo entra em segundo plano, evitando comparar sessões distintas.
+- A Point Cloud continua sendo amostrada pelo ARCore localmente, sem armazenar ou transmitir imagens.
+- Além da amostragem periódica de 1 segundo, uma amostra é solicitada sempre que o estado muda entre TRACKING e PAUSED.
+- O relatório mostra a idade da última amostra e inclui essa idade em cada registro de recuperação (pts N/idade_ms). Assim é possível saber se a contagem de pontos corresponde ao momento da recuperação ou se estava desatualizada.
+- A amostragem continua sendo apenas diagnóstica: não altera a configuração ARCore, os filtros, os limites de movimento ou os critérios de aceitação de pose.
 
-Nenhuma imagem é armazenada ou transmitida.
+A versão corrige o cabeçalho para ARCORE 0.10.28. O comportamento de rastreamento e os critérios de aceitação permanecem inalterados.
 
-## Protocolo de teste 0.10.27
+## Protocolo de validação 0.10.28
 
-Na mesma sessão e no mesmo ambiente, sem minimizar o app:
-1. Celular parado por 30 segundos; toque em **Copiar parado**.
-2. Caminhe lentamente por 30 segundos; toque em **Copiar caminhando**.
-3. Faça um giro lento de 360° por 30 segundos; toque em **Copiar 360°**.
-4. Toque em **Copiar os 3 juntos** e envie o relatório completo.
-
-Confira o cabeçalho **ARCORE 0.10.27** e principalmente:
-- **RECUP ESPACIAL**: quantidade de recuperações coerentes, saltos, sem pose e sem referência.
-- **RECUP RECENTES**: cada entrada mostra `pausa` e `ref` em milissegundos, além do deslocamento, limite, gyro e Point Cloud.
-- **BASELINE_BRUTA**: indica que a medição usa a primeira pose válida antes do filtro, sem afirmar que foi aceita.
-- Compare principalmente a caminhada: se os saltos diminuírem, parte dos saltos anteriores vinha da referência aceita estar desatualizada.
-
+Não é necessário repetir os testes parado e giro. Depois de instalar a versão, faça somente uma caminhada de aproximadamente 25–30 segundos em ambiente bem iluminado e envie o relatório Copiar caminhando. Observe principalmente a idade das amostras pts N/idade_ms nas recuperações.
 ## Versão 0.10.25 — diagnóstico de duração e sequência do tracking
 
 Mantém integralmente a câmera 1280×720 a 30 FPS (fallback 1920×1080), foco AUTO, atualização BLOCKING, Point Cloud, filtros, tolerâncias e critérios de aceitação de pose da 0.10.24.
