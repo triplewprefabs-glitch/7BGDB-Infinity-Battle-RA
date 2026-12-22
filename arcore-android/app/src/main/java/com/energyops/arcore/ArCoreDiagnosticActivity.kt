@@ -22,6 +22,18 @@ import android.widget.LinearLayout
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import android.provider.Settings
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.ConnectionInfo
+import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.DiscoveryOptions
+import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+import com.google.android.gms.nearby.connection.Payload
+import com.google.android.gms.nearby.connection.PayloadCallback
+import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+import com.google.android.gms.nearby.connection.Strategy
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
 import com.google.ar.core.ImageMetadata
@@ -374,7 +386,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val movingGyroThreshold = 0.09
     private val stationaryHoldNanos = 1_500_000_000L
 
-    private data class ArProjectile(val position: FloatArray, val velocity: FloatArray, var ageSeconds: Float = 0f)
+    private data class ArProjectile(val position: FloatArray, val velocity: FloatArray, var ageSeconds: Float = 0f, val remote: Boolean = false)
     private val fireRequested = AtomicBoolean(false)
     private val lastCameraPose = AtomicReference<Pose?>(null)
     private val projectiles = ArrayList<ArProjectile>()
@@ -390,6 +402,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val projectileMvpMatrix = FloatArray(16)
     private var lastProjectileFrameNanos = 0L
     private val projectileShotCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val remoteFireRequested = AtomicBoolean(false)
+    @Volatile private var connectedEndpointId: String? = null
+    @Volatile private var nearbyStarted = false
+    private val nearbyClient by lazy { Nearby.getConnectionsClient(this) }
+    private val nearbyServiceId = "com.energyops.arcore.multiplayer"
+    private val nearbyStrategy = Strategy.P2P_POINT_TO_POINT
 
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
@@ -436,6 +454,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     Toast.makeText(this@ArCoreDiagnosticActivity, "Aguardando rastreamento ARCore.", Toast.LENGTH_SHORT).show()
                 } else {
                     fireRequested.set(true)
+                    sendMultiplayerFire()
                 }
             }
         }
@@ -457,11 +476,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (lastAppPausedDurationMs > maxAppPausedDurationMs) maxAppPausedDurationMs = lastAppPausedDurationMs
             appPausedStartedAtNanos = 0L
         }
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
-            setStatus("PERMISSÃO DA CÂMERA NECESSÁRIA\nAutorize para iniciar o ARCore.")
+        val requiredPermissions = requiredNearbyPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (requiredPermissions.isNotEmpty()) {
+            requestPermissions(requiredPermissions.toTypedArray(), REQUEST_CAMERA)
+            setStatus("PERMISSÕES NECESSÁRIAS\nAutorize câmera e conexão entre aparelhos.")
             return
         }
+        startNearbyMultiplayer()
         try {
             val install = ArCoreApk.getInstance().requestInstall(this, !installRequested)
             if (install == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
@@ -524,11 +545,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CAMERA) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                onResume()
-            } else {
-                setStatus("PERMISSÃO NEGADA\nAutorize a câmera nas configurações do Android.")
-            }
+            val allGranted = requiredNearbyPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+            if (allGranted) onResume()
+            else Toast.makeText(this, "Permissões necessárias para câmera e multiplayer.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -568,6 +587,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         // Do not count time while Android has the app in the background.
         lastActiveFrameAtNanos = 0L
         sensorManager.unregisterListener(this)
+        stopNearbyMultiplayer()
         glView.onPause()
         try { arSession?.pause() } catch (_: Exception) {}
         super.onPause()
@@ -842,7 +862,87 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
+
+    private fun requiredNearbyPermissions(): List<String> {
+        val permissions = mutableListOf(Manifest.permission.CAMERA)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            permissions += Manifest.permission.BLUETOOTH_SCAN
+            permissions += Manifest.permission.BLUETOOTH_CONNECT
+            permissions += Manifest.permission.BLUETOOTH_ADVERTISE
+        } else {
+            permissions += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+        return permissions
+    }
+
+    private fun startNearbyMultiplayer() {
+        if (nearbyStarted) return
+        nearbyStarted = true
+        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: android.os.Build.MODEL
+        val isAdvertiser = (deviceId.hashCode() and 1) == 0
+        if (isAdvertiser) {
+            nearbyClient.startAdvertising(android.os.Build.MODEL, nearbyServiceId, nearbyConnectionCallback,
+                AdvertisingOptions.Builder().setStrategy(nearbyStrategy).build())
+                .addOnFailureListener { nearbyStarted = false; runOnUiThread { Toast.makeText(this, "Falha ao iniciar multiplayer próximo.", Toast.LENGTH_LONG).show() } }
+        } else {
+            nearbyClient.startDiscovery(nearbyServiceId, nearbyDiscoveryCallback,
+                DiscoveryOptions.Builder().setStrategy(nearbyStrategy).build())
+                .addOnFailureListener { nearbyStarted = false; runOnUiThread { Toast.makeText(this, "Falha ao procurar outro aparelho.", Toast.LENGTH_LONG).show() } }
+        }
+    }
+
+    private val nearbyDiscoveryCallback = object : EndpointDiscoveryCallback() {
+        override fun onEndpointFound(endpointId: String, info: com.google.android.gms.nearby.connection.DiscoveredEndpointInfo) {
+            nearbyClient.requestConnection(android.os.Build.MODEL, endpointId, nearbyConnectionCallback)
+                .addOnFailureListener { runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Falha ao solicitar conexão.", Toast.LENGTH_SHORT).show() } }
+        }
+        override fun onEndpointLost(endpointId: String) {}
+    }
+
+    private val nearbyConnectionCallback = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            nearbyClient.acceptConnection(endpointId, nearbyPayloadCallback)
+        }
+        override fun onConnectionResult(endpointId: String, resolution: ConnectionResolution) {
+            if (resolution.status.isSuccess) {
+                connectedEndpointId = endpointId
+                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "MULTIPLAYER CONECTADO", Toast.LENGTH_SHORT).show() }
+                nearbyClient.stopDiscovery()
+                nearbyClient.stopAdvertising()
+            } else {
+                connectedEndpointId = null
+                runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Conexão multiplayer não concluída.", Toast.LENGTH_SHORT).show() }
+            }
+        }
+        override fun onDisconnected(endpointId: String) {
+            if (connectedEndpointId == endpointId) connectedEndpointId = null
+            runOnUiThread { Toast.makeText(this@ArCoreDiagnosticActivity, "Multiplayer desconectado.", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private val nearbyPayloadCallback = object : PayloadCallback() {
+        override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            if (payload.type == Payload.Type.BYTES && payload.asBytes()?.toString(Charsets.UTF_8) == "FIRE") remoteFireRequested.set(true)
+        }
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {}
+    }
+
+    private fun sendMultiplayerFire() {
+        val endpoint = connectedEndpointId ?: return
+        nearbyClient.sendPayload(endpoint, Payload.fromBytes("FIRE".toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun stopNearbyMultiplayer() {
+        nearbyStarted = false
+        connectedEndpointId = null
+        try { nearbyClient.stopAllEndpoints() } catch (_: Exception) {}
+        try { nearbyClient.stopAdvertising() } catch (_: Exception) {}
+        try { nearbyClient.stopDiscovery() } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        stopNearbyMultiplayer()
         try { arSession?.close() } catch (_: Exception) {}
         arSession = null
         super.onDestroy()
@@ -1917,14 +2017,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             ((now - lastProjectileFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f) else 0f
         lastProjectileFrameNanos = now
 
-        if (fireRequested.compareAndSet(true, false)) {
-            val pose = lastCameraPose.get()
-            if (pose != null && camera.trackingState == TrackingState.TRACKING) {
-                val origin = pose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
-                val direction = pose.rotateVector(floatArrayOf(0f, 0f, -1f))
-                projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
-                projectileShotCount.incrementAndGet()
-            }
+        val pose = lastCameraPose.get()
+        if (fireRequested.compareAndSet(true, false) && pose != null && camera.trackingState == TrackingState.TRACKING) {
+            val origin = pose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
+            val direction = pose.rotateVector(floatArrayOf(0f, 0f, -1f))
+            projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
+            projectileShotCount.incrementAndGet()
+        }
+        if (remoteFireRequested.compareAndSet(true, false) && pose != null && camera.trackingState == TrackingState.TRACKING) {
+            val origin = pose.transformPoint(floatArrayOf(0f, 0f, -2.4f))
+            val towardPlayer = pose.rotateVector(floatArrayOf(0f, 0f, 1f))
+            projectiles.add(ArProjectile(origin, floatArrayOf(towardPlayer[0] * 6f, towardPlayer[1] * 6f, towardPlayer[2] * 6f), remote = true))
         }
 
         if (projectileProgram == 0 || projectileVertices == null) return
@@ -1950,7 +2053,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             Matrix.multiplyMM(projectileMvpMatrix, 0, projectileViewMatrix, 0, projectileModelMatrix, 0)
             Matrix.multiplyMM(projectileMvpMatrix, 0, projectileProjectionMatrix, 0, projectileMvpMatrix, 0)
             GLES20.glUniformMatrix4fv(projectileMvpHandle, 1, false, projectileMvpMatrix, 0)
-            GLES20.glUniform4f(projectileColorHandle, 0f, 0.88f, 1f, 1f)
+            if (p.remote) GLES20.glUniform4f(projectileColorHandle, 1f, 0.18f, 0.12f, 1f)
+            else GLES20.glUniform4f(projectileColorHandle, 0f, 0.88f, 1f, 1f)
             vertices.position(0)
             GLES20.glEnableVertexAttribArray(projectilePositionHandle)
             GLES20.glVertexAttribPointer(projectilePositionHandle, 3, GLES20.GL_FLOAT, false, 0, vertices)
