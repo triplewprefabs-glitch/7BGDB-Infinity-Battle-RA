@@ -1,4 +1,17 @@
-# ENERGY OPS ARCore 0.10.29
+# ENERGY OPS ARCore 0.10.30
+
+## Versão 0.10.30 — comparação angular IMU x ARCore (somente diagnóstico)
+
+Adiciona integração temporal da magnitude do giroscópio usando timestamps monotônicos do sensor e compara, por intervalo de frame, o ângulo integrado da IMU com a variação angular da pose do ARCore.
+
+- O cálculo usa velocidade angular (rad/s) multiplicada pelo intervalo real entre eventos do sensor.
+- Intervalos do giroscópio acima de 50 ms são descartados e contabilizados como gaps; não são interpolados.
+- A comparação usa somente magnitudes angulares, pois os eixos do sensor e da câmera possuem convenções/montagens diferentes.
+- O relatório apresenta amostras, médias angulares IMU/ARCore, erro absoluto médio/máximo, gaps e intervalos ignorados.
+- A comparação só é feita entre frames TRACKING válidos; é reiniciada em PAUSED e no retorno do app.
+- **Não altera a pose ARCore, filtros, posição, critérios de aceitação, câmera, resolução, FPS ou lógica de jogo.** Não é ainda uma fusão sensorial nem um estimador de posição.
+
+**Teste recomendado:** parado por 20 s, depois giro lento de 360° por aproximadamente 20 s, e por fim caminhada lenta por 25–30 s. Copiar os três relatórios na mesma sessão. O objetivo é verificar se as magnitudes angulares acompanham-se de forma consistente; não usar ainda esses números para mover avatares.
 
 ## Versão 0.10.29 — foco padrão do ARCore para tracking
 
