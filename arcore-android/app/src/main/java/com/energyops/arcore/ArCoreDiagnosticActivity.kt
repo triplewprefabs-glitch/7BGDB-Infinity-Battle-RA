@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.35
+ * ENERGY OPS ARCore 0.10.36
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -305,6 +305,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     // Quaternion integrating the three remapped gyro axes between ARCore frames.
     private var gyroIntegratedQuaternion = floatArrayOf(0f, 0f, 0f, 1f)
     private var gyroIntegratedSamples = 0L
+    // Short-lived yaw-only inertial estimate while ARCore is temporarily PAUSED.
+    @Volatile private var inertialYawActive = false
+    private var inertialYawBaselineDegrees = 0.0
+    private var inertialYawDeltaDegrees = 0.0
+    private var inertialYawIntegratedNanos = 0L
+    private var inertialYawGapCount = 0L
+    private val inertialYawMaximumNanos = 600_000_000L
     private var gyroAxisComparisonSamples = 0L
     private var gyroAxisErrorAngleSumDeg = 0.0
     private var gyroAxisErrorAngleMaxDeg = 0.0
@@ -659,6 +666,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             gyroAxisGapCount++
                         }
                         val mapped = remapGyroToDisplayAxes(values[0].toDouble(), values[1].toDouble(), values[2].toDouble())
+                        if (inertialYawActive) {
+                            if (previousGyroTimestamp > 0L && event.timestamp > previousGyroTimestamp && dtNanos <= 50_000_000L) {
+                                if (inertialYawIntegratedNanos + dtNanos <= inertialYawMaximumNanos) {
+                                    // Display-remapped Y is the yaw axis used by the existing IMU/ARCore comparison.
+                                    inertialYawDeltaDegrees += Math.toDegrees(mapped[1] * (dtNanos / 1_000_000_000.0))
+                                    inertialYawIntegratedNanos += dtNanos
+                                } else inertialYawActive = false
+                            } else if (previousGyroTimestamp > 0L && dtNanos > 50_000_000L) {
+                                inertialYawGapCount++
+                                inertialYawActive = false
+                            }
+                        }
                         gyroIntegratedQuaternion = integrateQuaternion(
                             gyroIntegratedQuaternion, mapped[0], mapped[1], mapped[2], dtNanos / 1_000_000_000.0
                         )
@@ -1002,6 +1021,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 lostStartedAtNanos = 0L
             }
             currentLostStreak = 0L
+            synchronized(sensorLock) { inertialYawActive = false }
             lastTrackingAt = now
             activeFailureReason = "NONE"
             if (lossEpisodeOpen) finalizeLossEpisode()
@@ -1161,6 +1181,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             }
             if (lostStartedAtNanos == 0L) {
                 lostStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
+                synchronized(sensorLock) {
+                    val reference = lastObservedTrackingPose
+                    inertialYawBaselineDegrees = if (reference != null && isValidPose(reference)) yawDegrees(reference) else 0.0
+                    inertialYawDeltaDegrees = 0.0
+                    inertialYawIntegratedNanos = 0L
+                    inertialYawActive = reference != null && isValidPose(reference)
+                }
             }
             activeFailureReason = reasonKey
             if (previousPose != null) {
@@ -1220,6 +1247,14 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val lossEpisodeSensorSummary = lossEpisodeSensorCounts.entries.joinToString(" · ") { "${it.key}:${it.value}" }
         val totalLossEpisodes = lossEpisodeSensorCounts.values.sum()
         val sensor = sensorSnapshot(android.os.SystemClock.elapsedRealtimeNanos())
+        val inertialYawSummary = synchronized(sensorLock) {
+            if (tracking == TrackingState.TRACKING) "DESATIVADA · POSE ARCORE DISPONÍVEL"
+            else if (inertialYawActive) String.format(Locale.US, "YAW ESTIMADO %.1f° · janela %.0f/600ms · posição congelada",
+                inertialYawBaselineDegrees + inertialYawDeltaDegrees, inertialYawIntegratedNanos / 1_000_000.0)
+            else if (lostStartedAtNanos > 0L) String.format(Locale.US, "EXPIRADA · yaw final %.1f° · posição congelada",
+                inertialYawBaselineDegrees + inertialYawDeltaDegrees)
+            else "AGUARDANDO PERDA DE TRACKING"
+        }
         val accelText = if (sensor.second.isFinite()) String.format(Locale.US, "%.3f", sensor.second) else "N/D"
         val gyroText = if (sensor.third.isFinite()) String.format(Locale.US, "%.3f", sensor.third) else "N/D"
         val sensorAgeMs = synchronized(sensorLock) {
@@ -1242,12 +1277,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         return String.format(
             Locale.US,
-            "ENERGY OPS · ARCORE 0.10.34\\n" +
+            "ENERGY OPS · ARCORE 0.10.36\\n" +
                 "ESTADO: %s\\n" +
                 "FRAMES: %d · FPS CAM: %.1f\\n" +
                 "FPS TRACK: %.1f · FPS ACEITA: %.1f\\n" +
                 "IMU CADÊNCIA: %s\\n" +
                 "ARCORE: session.update em cada frame; filtro local usa XZ + yaw, ignora Y/pitch/roll\\n" +
+                "CONTINUIDADE IMU: %s\\n" +
                 "MÉDIA TOTAL CAM/TRACK/ACEITA: %.1f/%.1f/%.1f FPS\\n" +
                 "TRACK CONT.: atual %d ms · máx. %d ms · sessões %d\\n" +
                 "PAUSA ARCORE: atual %d ms · máx. %d ms · episódios %d\\n" +
@@ -1332,6 +1368,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             lastFailureReason, trackingAge,
             trackingTransitionCount, lastTrackingTransition,
             failureSummary, failurePresenceSummary, failureFrameSummary, pausedImuSummary, totalLossEpisodes, lossEpisodeSensorSummary, dominantFailure, cameraConfigSummary,
+            inertialYawSummary,
             featurePointCount, lastFeaturePointTrackingState,
             if (featurePointSampleAtNanos > 0L) ((android.os.SystemClock.elapsedRealtimeNanos() - featurePointSampleAtNanos) / 1_000_000L).coerceAtLeast(0L) else -1L,
             featurePointTrackingSampleCount,
