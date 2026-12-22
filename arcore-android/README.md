@@ -1,20 +1,22 @@
-# ENERGY OPS ARCore 0.10.33
+# ENERGY OPS ARCore 0.10.34
 
-## Versão 0.10.33 — teste visual de esfera de energia
+## Versão 0.10.34 — frequência de leitura IMU e diagnóstico ARCore
 
-Adiciona um protótipo local de disparo em RA para avaliar a mecânica simplificada de projétil:
+Remove o protótipo visual de esfera de energia que foi incluído por engano na versão anterior. Esta versão volta a concentrar-se exclusivamente nos diagnósticos de localização.
 
-- Botão **DISPARAR ESFERA DE ENERGIA** na interface.
-- No toque, captura a última pose de câmera válida em TRACKING e calcula uma origem ligeiramente à frente da câmera e a direção reta de disparo.
-- A esfera azul luminosa percorre uma trajetória fixa de até 8 metros, a 18 m/s, com diâmetro visual aproximado de 12 cm.
-- A posição ao longo da trajetória é calculada pelo tempo decorrido desde o disparo. Não há nova leitura de pose para recalcular a trajetória.
-- O desenho usa a matriz de câmera atual apenas para projetar a esfera no visor. Se o ARCore entrar em PAUSED, a esfera não é redesenhada até o tracking voltar; o relógio do projétil continua e o disparo expira normalmente.
-- Este teste é **local e visual**: ainda não há adversários, colisão, dano ou sincronização multiplayer. O disparo é aceito somente quando a última pose capturada está em TRACKING.
-- Não altera câmera, resolução, FPS, foco, configuração ARCore, filtros ou critérios de aceitação de pose.
+- Novo controle **IMU: alternar 50/30/20/15 Hz**. Cada toque solicita ao Android uma nova frequência para acelerômetro e giroscópio, usando o período de amostragem correspondente.
+- O relatório mostra a frequência solicitada, o total de callbacks de cada sensor e a frequência efetivamente observada, calculada pelos timestamps dos eventos.
+- A frequência solicitada é uma indicação ao Android; o sistema/dispositivo pode entregar uma cadência diferente. Por isso, a taxa real é medida e não presumida.
+- O relatório explicita que Session.update() e o consumo de pose/filtros continuam ocorrendo a cada frame único da câmera. **Esta versão não reduz o processamento interno do SLAM do ARCore nem limita a frequência de aceitação de poses.**
+- Câmera, resolução, FPS, foco, configuração ARCore, filtros, tolerâncias e critérios de aceitação de pose permanecem inalterados.
 
-**Teste:** instale a versão, mantenha o aparelho em TRACKING, aponte para uma área livre e toque em DISPARAR ESFERA DE ENERGIA. Experimente parado e durante uma rotação lenta. Observe se a esfera segue uma linha reta e se não salta quando o aparelho se move. Envie o relato e, se possível, um vídeo curto.
+**Teste:** faça uma rodada parado, uma caminhando e um giro de 360°. Em cada etapa, teste a IMU em 50 Hz e depois em 30, 20 e 15 Hz, usando o botão para alternar. Ao mudar a taxa, os contadores IMU reiniciam; copie o relatório após alguns segundos em cada frequência. Compare FPS CAM/TRACK/ACEITA, perdas, recuperações e a cadência real A/G. Mantenha o mesmo movimento e ambiente ao comparar.
+
+**Importante:** a leitura ARCore permanece em cada frame para não comprometer o tracking nesta primeira rodada. O teste mede o efeito da redução da frequência solicitada à IMU; não deve ser interpretado como redução da frequência interna do ARCore.
 
 ---
+
+## Histórico de versões anteriores
 
 ## Versão 0.10.32 — metadados reais de exposição da câmera (somente diagnóstico)
 
