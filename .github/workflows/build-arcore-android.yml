@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.27 compares recovery against the immediately preceding valid raw tracking pose.
+# 0.10.28 samples Point Cloud on tracking transitions and reports sample age.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.27-debug
+          name: energy-ops-arcore-0.10.28-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
