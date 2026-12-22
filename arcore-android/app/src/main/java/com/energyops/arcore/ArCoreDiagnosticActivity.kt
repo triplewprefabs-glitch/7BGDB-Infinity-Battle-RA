@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.29
+ * ENERGY OPS ARCore 0.10.30
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -57,7 +57,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.29\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.30\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -229,6 +229,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var gyroMagnitude = Double.NaN
     private var lastAccelNanos = 0L
     private var lastGyroNanos = 0L
+    // Diagnostic-only gyro integration; never drives or corrects the ARCore pose.
+    private var gyroIntegrationLastTimestampNanos = 0L
+    private var gyroIntegratedAngleRad = 0.0
+    private var gyroIntegratedSamples = 0L
+    private var gyroIntegrationGapCount = 0L
+    private var gyroComparisonPose: Pose? = null
+    private var gyroComparisonSamples = 0L
+    private var gyroComparisonArcoreAngleSumDeg = 0.0
+    private var gyroComparisonImuAngleSumDeg = 0.0
+    private var gyroComparisonAbsoluteErrorSumDeg = 0.0
+    private var gyroComparisonMaxAbsoluteErrorDeg = 0.0
+    private var gyroComparisonSkippedCount = 0L
     private var stationarySinceNanos = 0L
     private var sensorState = "INCONCLUSIVO"
     private var stationarySuppressedFrames = 0L
@@ -442,6 +454,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         if (pausedRunStartedAtNanos > 0L) finalizePausedRun(pauseNow)
         if (appPausedStartedAtNanos == 0L) appPausedStartedAtNanos = pauseNow
         previousPose = null
+        synchronized(sensorLock) {
+            gyroComparisonPose = null
+            gyroIntegratedAngleRad = 0.0
+            gyroIntegratedSamples = 0L
+            gyroIntegrationLastTimestampNanos = 0L
+        }
         recoveryCandidatePose = null
         recoveryCandidateFrames = 0
         pendingRecoveryStartedAtNanos = 0L
@@ -503,6 +521,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     gyroMagnitude = kotlin.math.sqrt(
                         values[0] * values[0] + values[1] * values[1] + values[2] * values[2]
                     ).toDouble()
+                    val previousGyroTimestamp = gyroIntegrationLastTimestampNanos
+                    if (previousGyroTimestamp > 0L && event.timestamp > previousGyroTimestamp) {
+                        val dtNanos = event.timestamp - previousGyroTimestamp
+                        if (dtNanos <= 50_000_000L) {
+                            gyroIntegratedAngleRad += gyroMagnitude * (dtNanos / 1_000_000_000.0)
+                            gyroIntegratedSamples++
+                        } else {
+                            gyroIntegrationGapCount++
+                            gyroIntegratedAngleRad = 0.0
+                            gyroIntegratedSamples = 0L
+                        }
+                    }
+                    gyroIntegrationLastTimestampNanos = event.timestamp
                     lastGyroNanos = event.timestamp
                 }
             }
@@ -511,6 +542,41 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    // Compare rotation magnitudes because sensor and camera axes have different
+    // mounting conventions. This remains diagnostic-only.
+    private fun updateGyroArcoreComparison(tracking: TrackingState, pose: Pose) {
+        synchronized(sensorLock) {
+            if (tracking != TrackingState.TRACKING || !isValidPose(pose)) {
+                gyroComparisonPose = null
+                gyroIntegratedAngleRad = 0.0
+                gyroIntegratedSamples = 0L
+                return
+            }
+            val previous = gyroComparisonPose
+            gyroComparisonPose = pose
+            if (previous == null) {
+                gyroIntegratedAngleRad = 0.0
+                gyroIntegratedSamples = 0L
+                return
+            }
+            val imuSamples = gyroIntegratedSamples
+            val imuAngleDeg = Math.toDegrees(gyroIntegratedAngleRad)
+            val arcoreAngleDeg = rotationDeltaDegrees(previous, pose)
+            if (imuSamples > 0L && imuAngleDeg.isFinite() && arcoreAngleDeg.isFinite()) {
+                val error = abs(imuAngleDeg - arcoreAngleDeg)
+                gyroComparisonSamples++
+                gyroComparisonImuAngleSumDeg += imuAngleDeg
+                gyroComparisonArcoreAngleSumDeg += arcoreAngleDeg
+                gyroComparisonAbsoluteErrorSumDeg += error
+                if (error > gyroComparisonMaxAbsoluteErrorDeg) gyroComparisonMaxAbsoluteErrorDeg = error
+            } else {
+                gyroComparisonSkippedCount++
+            }
+            gyroIntegratedAngleRad = 0.0
+            gyroIntegratedSamples = 0L
+        }
+    }
 
     private fun updateSensorStateLocked(nowNanos: Long) {
         val accelFresh = lastAccelNanos > 0L && nowNanos - lastAccelNanos <= 500_000_000L
@@ -677,6 +743,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         val tracking = camera.trackingState
         updateFeaturePointCloud(frame, tracking, trackingNameChanged = tracking.name != previousTrackingState)
         recordFrameGyroSample(tracking)
+        updateGyroArcoreComparison(tracking, camera.pose)
         val trackingName = tracking.toString()
         val priorTrackingName = previousTrackingState
         val frameNowNanos = android.os.SystemClock.elapsedRealtimeNanos()
@@ -1001,6 +1068,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 "PONTOS VISUAIS (POINT CLOUD): último %d · estado %s · idade %d ms\\n" +
                 "TRACKING: %d amostras · média %.1f pts · confiança %s | PAUSED: %d amostras · média %.1f pts · confiança %s · indisponíveis %d\\n" +
                 "IMU: %s · |a|-g: %s m/s² · gyro: %s rad/s · idade: %d ms\\n" +
+                "GIRO IMU x ARCORE: amostras %d · IMU média %.1f° · ARCore média %.1f° · erro médio %.1f° · máx. %.1f° · gaps %d · ignoradas %d\\n" +
                 "IMAGEM: Laplaciano σ² %s (indicador de nitidez, não blur definitivo)\\n" +
                 "CADÊNCIA CÂMERA: intervalo médio %s ms · máx. %s ms · >50ms:%d · >100ms:%d\\n" +
                 "GIRO POR FRAME: média/máx %s/%s rad/s · TRACKING %s/%s · PAUSED %s/%s\\n" +
@@ -1055,6 +1123,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             if (featurePointPausedConfidenceCount > 0) String.format(Locale.US, "%.2f", featurePointPausedConfidenceSum / featurePointPausedConfidenceCount) else "N/D",
             featurePointUnavailableCount,
             sensor.first, accelText, gyroText, sensorAgeMs,
+            gyroComparisonSamples,
+            if (gyroComparisonSamples > 0) gyroComparisonImuAngleSumDeg / gyroComparisonSamples else 0.0,
+            if (gyroComparisonSamples > 0) gyroComparisonArcoreAngleSumDeg / gyroComparisonSamples else 0.0,
+            if (gyroComparisonSamples > 0) gyroComparisonAbsoluteErrorSumDeg / gyroComparisonSamples else 0.0,
+            gyroComparisonMaxAbsoluteErrorDeg,
+            gyroIntegrationGapCount,
+            gyroComparisonSkippedCount,
             if (cameraLaplacianVariance.isFinite()) String.format(Locale.US, "%.1f", cameraLaplacianVariance) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalSumMs / cameraIntervalCount) else "N/D",
             if (cameraIntervalCount > 0) String.format(Locale.US, "%.1f", cameraIntervalMaxMs) else "N/D",
