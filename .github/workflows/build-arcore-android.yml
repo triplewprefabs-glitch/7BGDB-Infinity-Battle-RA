@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.39 adds short-lived inertial yaw continuity diagnostics.
+# 0.10.39 adds Nearby Connections multiplayer projectile exchange.
 
 on:
   workflow_dispatch:
