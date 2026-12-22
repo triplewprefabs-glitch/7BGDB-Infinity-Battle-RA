@@ -140,15 +140,18 @@ function spawnProjectile(data,localShot){
  const origin=new THREE.Vector3(...data.origin), direction=new THREE.Vector3(...data.direction).normalize();
  const scene=document.querySelector('a-scene');
  const target=$('trackedTarget');
- const material=new THREE.MeshBasicMaterial({color:localShot?0x00eaff:0xffdc28,depthTest:false,depthWrite:false});
+ const material=new THREE.MeshBasicMaterial({color:localShot?0x00eaff:0xffdc28,depthTest:false,depthWrite:false,toneMapped:false});
  const mesh=new THREE.Mesh(new THREE.SphereGeometry(.14,20,16),material);
  mesh.renderOrder=999;
  scene.object3D.add(mesh);
  target.object3D.updateMatrixWorld(true);
+ const markerMatrix=target.object3D.matrixWorld.clone();
  const markerPosition=new THREE.Vector3(),markerRotation=new THREE.Quaternion(),markerScale=new THREE.Vector3();
- target.object3D.matrixWorld.decompose(markerPosition,markerRotation,markerScale);
- mesh.position.copy(origin.clone().applyQuaternion(markerRotation).add(markerPosition));
- projectiles.push({mesh,pos:origin,vel:direction.multiplyScalar(5.5),age:0,localShot,seq:data.seq});
+ markerMatrix.decompose(markerPosition,markerRotation,markerScale);
+ const worldOrigin=origin.clone().applyMatrix4(markerMatrix);
+ const worldDirection=direction.clone().applyQuaternion(markerRotation).normalize();
+ mesh.position.copy(worldOrigin);
+ projectiles.push({mesh,pos:worldOrigin,vel:worldDirection.multiplyScalar(5.5),age:0,localShot,seq:data.seq});
 }
 function fireEnergy(){
  const poseFresh=localRelativeMatrix&&lastLocalPoseAt>0&&(Date.now()-lastLocalPoseAt)<=1500;
@@ -162,9 +165,9 @@ function updateProjectiles(dt){
  const targetLocal=lastLocalPose?new THREE.Vector3(...lastLocalPose):null;
  const targetRemote=lastRemotePose?new THREE.Vector3(...lastRemotePose.xyz):null;
  for(let i=projectiles.length-1;i>=0;i--){
-  const b=projectiles[i];b.age+=dt;b.pos.addScaledVector(b.vel,dt);const targetEntity=$('trackedTarget');targetEntity.object3D.updateMatrixWorld(true);const markerPosition=new THREE.Vector3(),markerRotation=new THREE.Quaternion(),markerScale=new THREE.Vector3();targetEntity.object3D.matrixWorld.decompose(markerPosition,markerRotation,markerScale);b.mesh.position.copy(b.pos.clone().applyQuaternion(markerRotation).add(markerPosition));
+  const b=projectiles[i];b.age+=dt;b.pos.addScaledVector(b.vel,dt);b.mesh.position.copy(b.pos);
   const target=b.localShot?targetRemote:targetLocal;
-  if(target&&b.pos.distanceTo(target)<.38){if(b.localShot){hits++;if(conn&&conn.open)conn.send({type:'hit',seq:b.seq});}b.age=3;}
+  if(target){const targetEntity=$('trackedTarget');targetEntity.object3D.updateMatrixWorld(true);const targetWorld=target.clone().applyMatrix4(targetEntity.object3D.matrixWorld);if(b.pos.distanceTo(targetWorld)<.38){if(b.localShot){hits++;if(conn&&conn.open)conn.send({type:'hit',seq:b.seq});}b.age=3;}}
   if(b.age>2){b.mesh.parent&&b.mesh.parent.remove(b.mesh);b.mesh.geometry.dispose();b.mesh.material.dispose();projectiles.splice(i,1);}
  }
 }
