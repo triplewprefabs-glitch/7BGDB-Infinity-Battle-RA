@@ -58,7 +58,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.44
+ * ENERGY OPS ARCore 0.10.45
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -127,7 +127,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.44\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.45\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -912,10 +912,19 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         updateConnectionUi("Ativando descoberta na rede local…", true)
         networkExecutor.execute {
             try {
-                serverSocket = ServerSocket(0)
+                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+                @Suppress("DEPRECATION")
+                val wifiIp = wifi.connectionInfo.ipAddress
+                if (wifiIp == 0) throw IllegalStateException("Aparelho sem endereço IPv4 Wi-Fi.")
+                val bindAddress = java.net.InetAddress.getByAddress(byteArrayOf(
+                    (wifiIp and 0xff).toByte(),
+                    (wifiIp shr 8 and 0xff).toByte(),
+                    (wifiIp shr 16 and 0xff).toByte(),
+                    (wifiIp shr 24 and 0xff).toByte()
+                ))
+                serverSocket = ServerSocket(0, 50, bindAddress)
                 val port = serverSocket!!.localPort
                 networkExecutor.execute { acceptWifiPeer() }
-                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
                 multicastLock = wifi.createMulticastLock("EnergyOpsNsd").apply { setReferenceCounted(false); acquire() }
                 nsdManager = getSystemService(NSD_SERVICE) as NsdManager
                 val service = NsdServiceInfo().apply {
@@ -966,10 +975,23 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun acceptWifiPeer() {
-        try {
-            val socket = serverSocket?.accept() ?: return
-            establishWifiPeer(socket)
-        } catch (_: Exception) {}
+        // Keep the listener alive while waiting for the peer.
+        while (wifiStarted && !wifiConnected) {
+            try {
+                val listener = serverSocket ?: return
+                val socket = listener.accept()
+                if (wifiConnected) {
+                    try { socket.close() } catch (_: Exception) {}
+                } else {
+                    establishWifiPeer(socket)
+                }
+            } catch (e: Exception) {
+                if (wifiStarted && serverSocket?.isClosed != true) {
+                    updateConnectionUi("Falha ao aguardar jogador: ${e.message ?: e.javaClass.simpleName}")
+                }
+                return
+            }
+        }
     }
 
     private fun connectWifiPeer(info: NsdServiceInfo) {
