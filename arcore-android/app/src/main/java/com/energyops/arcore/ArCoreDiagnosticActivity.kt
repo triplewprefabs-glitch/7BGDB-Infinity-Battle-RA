@@ -12,6 +12,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.Gravity
@@ -107,6 +108,12 @@ private data class CameraMetadataStats(
     )
 }
 
+private data class EnergyShot(
+    val origin: FloatArray,
+    val direction: FloatArray,
+    val startedAtNanos: Long
+)
+
 class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var statusView: TextView
@@ -118,6 +125,21 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.32\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
+    private var projectileProgram = 0
+    private var projectilePositionHandle = -1
+    private var projectileMvpHandle = -1
+    private var projectileViewHandle = -1
+    private var projectileScaleHandle = -1
+    private val latestCameraPose = AtomicReference<Pose?>(null)
+    private val latestCameraTracking = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val activeEnergyShot = AtomicReference<EnergyShot?>(null)
+    private val projectilePositionBuffer = floatBuffer(floatArrayOf(0f, 0f, 0f))
+    private val projectileViewMatrix = FloatArray(16)
+    private val projectileProjectionMatrix = FloatArray(16)
+    private val projectileMvpMatrix = FloatArray(16)
+    private val projectileSpeedMetersPerSecond = 18f
+    private val projectileMaxDistanceMeters = 8f
+    private val projectileDiameterMeters = 0.12f
     @Volatile private var surfaceWidth = 0
     @Volatile private var surfaceHeight = 0
     private var positionHandle = -1
@@ -421,6 +443,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         addCopyButton(firstRow, "Copiar caminhando") { saveAndCopyTest("CAMINHANDO") }
         addCopyButton(secondRow, "Copiar 360°") { saveAndCopyTest("GIRO 360°") }
         addCopyButton(secondRow, "Copiar os 3 juntos") { copyAllTests() }
+        val fireRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addCopyButton(fireRow, "DISPARAR ESFERA DE ENERGIA") {
+            fireEnergyShot()
+        }
+        copyPanel.addView(fireRow)
         copyPanel.addView(firstRow)
         copyPanel.addView(secondRow)
         root.addView(copyPanel, FrameLayout.LayoutParams(
@@ -783,6 +810,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         cameraTextureId = createExternalTexture()
         cameraProgram = createCameraProgram()
+        projectileProgram = createProjectileProgram()
+        projectilePositionHandle = GLES20.glGetAttribLocation(projectileProgram, "a_Position")
+        projectileMvpHandle = GLES20.glGetUniformLocation(projectileProgram, "u_Mvp")
+        projectileViewHandle = GLES20.glGetUniformLocation(projectileProgram, "u_View")
+        projectileScaleHandle = GLES20.glGetUniformLocation(projectileProgram, "u_PointScale")
         positionHandle = GLES20.glGetAttribLocation(cameraProgram, "a_Position")
         texCoordHandle = GLES20.glGetAttribLocation(cameraProgram, "a_TexCoord")
         textureHandle = GLES20.glGetUniformLocation(cameraProgram, "u_Texture")
@@ -818,6 +850,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val frame = session.update()
             drawCameraBackground(frame)
             val camera = frame.camera
+            latestCameraTracking.set(camera.trackingState == TrackingState.TRACKING)
+            if (camera.trackingState == TrackingState.TRACKING) {
+                latestCameraPose.set(camera.pose)
+            }
+            drawEnergyProjectile(frame)
             val cameraFrameTimestamp = frame.timestamp
 
             // LATEST_CAMERA_IMAGE/BLOCKING can return the most recent Frame again
@@ -1741,6 +1778,120 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         GLES20.glDisableVertexAttribArray(texCoordHandle)
         GLES20.glDepthMask(true)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+
+    // A pose só é capturada no toque. A trajetória fica congelada em coordenadas
+    // do mundo ARCore; os frames seguintes apenas animam a esfera ao longo da reta.
+    private fun fireEnergyShot() {
+        if (!latestCameraTracking.get()) {
+            Toast.makeText(this, "Aguarde o ARCore recuperar TRACKING para disparar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pose = latestCameraPose.get()
+        if (pose == null) {
+            Toast.makeText(this, "Ainda não há pose válida para o disparo.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cameraPosition = pose.translation
+        val forward = pose.getTransformedAxis(2, -1f)
+        val origin = floatArrayOf(
+            cameraPosition[0] + forward[0] * 0.25f,
+            cameraPosition[1] + forward[1] * 0.25f,
+            cameraPosition[2] + forward[2] * 0.25f
+        )
+        activeEnergyShot.set(
+            EnergyShot(origin, forward.copyOf(), android.os.SystemClock.elapsedRealtimeNanos())
+        )
+    }
+
+    private fun drawEnergyProjectile(frame: com.google.ar.core.Frame) {
+        if (projectileProgram == 0) return
+        val shot = activeEnergyShot.get() ?: return
+        val elapsedSeconds = (android.os.SystemClock.elapsedRealtimeNanos() - shot.startedAtNanos)
+            .coerceAtLeast(0L) / 1_000_000_000f
+        val distance = elapsedSeconds * projectileSpeedMetersPerSecond
+        if (distance >= projectileMaxDistanceMeters) {
+            activeEnergyShot.compareAndSet(shot, null)
+            return
+        }
+        // Não redesenha durante PAUSED: evita que uma pose congelada ou inválida
+        // faça o projétil saltar. O relógio da animação continua independente.
+        if (frame.camera.trackingState != TrackingState.TRACKING) return
+
+        val worldPosition = floatArrayOf(
+            shot.origin[0] + shot.direction[0] * distance,
+            shot.origin[1] + shot.direction[1] * distance,
+            shot.origin[2] + shot.direction[2] * distance
+        )
+        frame.camera.getViewMatrix(projectileViewMatrix, 0)
+        frame.camera.getProjectionMatrix(projectileProjectionMatrix, 0, 0.1f, 100f)
+        Matrix.multiplyMM(
+            projectileMvpMatrix, 0,
+            projectileProjectionMatrix, 0,
+            projectileViewMatrix, 0
+        )
+
+        GLES20.glUseProgram(projectileProgram)
+        GLES20.glUniformMatrix4fv(projectileMvpHandle, 1, false, projectileMvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(projectileViewHandle, 1, false, projectileViewMatrix, 0)
+        // Aproxima o diâmetro físico de 12 cm pela distância à câmera.
+        GLES20.glUniform1f(projectileScaleHandle, projectileDiameterMeters * 650f)
+        projectilePositionBuffer.position(0)
+        projectilePositionBuffer.put(worldPosition)
+        projectilePositionBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(projectilePositionHandle)
+        GLES20.glVertexAttribPointer(
+            projectilePositionHandle, 3, GLES20.GL_FLOAT, false, 0, projectilePositionBuffer
+        )
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisableVertexAttribArray(projectilePositionHandle)
+    }
+
+    private fun createProjectileProgram(): Int {
+        val vertex = """
+            attribute vec3 a_Position;
+            uniform mat4 u_Mvp;
+            uniform mat4 u_View;
+            uniform float u_PointScale;
+            void main() {
+                vec4 viewPosition = u_View * vec4(a_Position, 1.0);
+                gl_Position = u_Mvp * vec4(a_Position, 1.0);
+                gl_PointSize = clamp(u_PointScale / max(0.5, -viewPosition.z), 5.0, 96.0);
+            }
+        """.trimIndent()
+        val fragment = """
+            precision mediump float;
+            void main() {
+                vec2 p = gl_PointCoord - vec2(0.5);
+                float r = length(p);
+                if (r > 0.5) discard;
+                float core = 1.0 - smoothstep(0.08, 0.28, r);
+                float halo = 1.0 - smoothstep(0.20, 0.50, r);
+                vec3 energy = vec3(0.12, 0.72, 1.0);
+                gl_FragColor = vec4(energy * (0.55 + core * 1.8 + halo * 0.65), 0.35 + core * 0.65);
+            }
+        """.trimIndent()
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        val linked = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
+        if (linked[0] == 0) {
+            val error = GLES20.glGetProgramInfoLog(program)
+            GLES20.glDeleteProgram(program)
+            throw IllegalStateException("Falha no shader da esfera de energia: $error")
+        }
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        return program
     }
 
     private fun createExternalTexture(): Int {
