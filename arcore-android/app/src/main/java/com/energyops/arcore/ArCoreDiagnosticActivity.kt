@@ -58,7 +58,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.47
+ * ENERGY OPS ARCore 0.10.48
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -127,7 +127,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.47\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.48\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -1096,23 +1096,32 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun sendMultiplayerFire() {
+        // O botão de tiro roda na thread principal. Toda escrita TCP deve ocorrer
+        // no executor de rede para evitar NetworkOnMainThreadException.
         val socket = peerSocket ?: return
-        synchronized(socket) {
-            try {
-                if (wifiConnected && !socket.isClosed) {
-                    val output = peerOutput ?: return
-                    output.writeUTF("FIRE")
-                    output.flush()
+        if (!wifiConnected || socket.isClosed) return
+        try {
+            networkExecutor.execute {
+                synchronized(socket) {
+                    try {
+                        // Não enviar por uma conexão antiga que já foi substituída.
+                        if (peerSocket === socket && wifiConnected && !socket.isClosed) {
+                            val output = peerOutput ?: return@execute
+                            output.writeUTF("FIRE")
+                            output.flush()
+                        }
+                    } catch (e: Exception) {
+                        // Uma falha isolada de envio não encerra a sessão TCP.
+                        val reason = e.message ?: e.javaClass.simpleName
+                        runOnUiThread {
+                            if (!isFinishing) Toast.makeText(this, "Falha ao enviar tiro: $reason", Toast.LENGTH_LONG).show()
+                        }
+                        updateConnectionUi("Envio de tiro falhou; sessão mantida: $reason")
+                    }
                 }
-            } catch (e: Exception) {
-                // A falha de um pacote de tiro não encerra a sessão TCP.
-                // O leitor continua ativo e detectará uma desconexão real.
-                val reason = e.message ?: e.javaClass.simpleName
-                runOnUiThread {
-                    if (!isFinishing) Toast.makeText(this, "Falha ao enviar tiro: $reason", Toast.LENGTH_LONG).show()
-                }
-                updateConnectionUi("Envio de tiro falhou; sessão mantida: $reason")
             }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // O executor só é encerrado quando a Activity está sendo destruída.
         }
     }
     private fun stopWifiMultiplayer() {
