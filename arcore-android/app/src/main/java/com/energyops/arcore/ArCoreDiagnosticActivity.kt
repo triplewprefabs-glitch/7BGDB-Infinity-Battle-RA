@@ -58,7 +58,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.46
+ * ENERGY OPS ARCore 0.10.47
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -127,7 +127,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.46\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.47\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -411,7 +411,9 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val networkExecutor = Executors.newCachedThreadPool()
-    private val deviceId: String by lazy { android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: UUID.randomUUID().toString() }
+    // UUID por sessão evita colisões de ANDROID_ID e elege um único iniciador TCP.
+    @Volatile private var localServiceName = ""
+    private val connectionAttemptInProgress = AtomicBoolean(false)
     private lateinit var connectionPanel: LinearLayout
     private lateinit var connectionStatus: TextView
     private lateinit var connectionButton: Button
@@ -928,10 +930,11 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 multicastLock = wifi.createMulticastLock("EnergyOpsNsd").apply { setReferenceCounted(false); acquire() }
                 nsdManager = getSystemService(NSD_SERVICE) as NsdManager
                 val service = NsdServiceInfo().apply {
-                    serviceName = "ENERGY-OPS-$deviceId"
+                    serviceName = "ENERGY-OPS-" + UUID.randomUUID().toString()
                     serviceType = "_energyops._tcp."
                     setPort(port)
                 }
+                localServiceName = service.serviceName
                 registrationListener = object : NsdManager.RegistrationListener {
                     override fun onServiceRegistered(info: NsdServiceInfo) { updateConnectionUi("Este aparelho está visível. Procurando outro jogador na mesma rede…", true) }
                     override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
@@ -948,11 +951,17 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             nsdManager?.resolveService(info, object : NsdManager.ResolveListener {
                                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                                 override fun onServiceResolved(remote: NsdServiceInfo) {
-                                    val remoteId = remote.serviceName.removePrefix("ENERGY-OPS-")
-                                    if (remoteId.isNotBlank() && deviceId < remoteId && remote.host != null && !wifiConnected) {
+                                    // UUIDs de sessão distintos garantem desempate determinístico.
+                                    if (remote.serviceName.startsWith("ENERGY-OPS-") &&
+                                        localServiceName.isNotBlank() &&
+                                        localServiceName < remote.serviceName &&
+                                        remote.host != null && !wifiConnected
+                                    ) {
                                         updateConnectionUi("Jogador encontrado. Conectando…", true)
                                         connectWifiPeer(remote)
-                                    } else if (!wifiConnected) updateConnectionUi("Outro aparelho encontrado. Aguardando conexão…", true)
+                                    } else if (!wifiConnected) {
+                                        updateConnectionUi("Aparelho encontrado. Aguardando conexão…", true)
+                                    }
                                 }
                             })
                         }
@@ -995,14 +1004,30 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     }
 
     private fun connectWifiPeer(info: NsdServiceInfo) {
+        if (!connectionAttemptInProgress.compareAndSet(false, true)) return
         networkExecutor.execute {
+            var lastError = "Conexão não estabelecida"
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(info.host, info.port), 7000)
-                establishWifiPeer(socket)
-            } catch (e: Exception) {
-                updateConnectionUi("Falha TCP: ${e.message ?: e.javaClass.simpleName}. Tente novamente.")
-                wifiStarted = false
+                // Repete a conexão caso o serviço NSD apareça antes do listener TCP.
+                for (attempt in 1..4) {
+                    if (!wifiStarted || wifiConnected) break
+                    try {
+                        val socket = Socket()
+                        socket.tcpNoDelay = true
+                        socket.keepAlive = true
+                        socket.connect(java.net.InetSocketAddress(info.host, info.port), 5000)
+                        establishWifiPeer(socket)
+                        if (wifiConnected) return@execute
+                    } catch (e: Exception) {
+                        lastError = e.message ?: e.javaClass.simpleName
+                        if (attempt < 4) Thread.sleep(700)
+                    }
+                }
+                if (!wifiConnected) {
+                    updateConnectionUi("Não foi possível conectar por TCP: $lastError. A busca continua; tente novamente.")
+                }
+            } finally {
+                connectionAttemptInProgress.set(false)
             }
         }
     }
