@@ -58,7 +58,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.45
+ * ENERGY OPS ARCore 0.10.46
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -127,7 +127,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.45\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.46\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -1080,8 +1080,13 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                     output.flush()
                 }
             } catch (e: Exception) {
-                updateConnectionUi("Falha ao enviar disparo: " + (e.message ?: e.javaClass.simpleName))
-                try { socket.close() } catch (_: Exception) {}
+                // A falha de um pacote de tiro não encerra a sessão TCP.
+                // O leitor continua ativo e detectará uma desconexão real.
+                val reason = e.message ?: e.javaClass.simpleName
+                runOnUiThread {
+                    if (!isFinishing) Toast.makeText(this, "Falha ao enviar tiro: $reason", Toast.LENGTH_LONG).show()
+                }
+                updateConnectionUi("Envio de tiro falhou; sessão mantida: $reason")
             }
         }
     }
