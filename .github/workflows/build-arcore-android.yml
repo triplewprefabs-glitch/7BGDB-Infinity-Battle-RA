@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.46 keeps the multiplayer TCP session alive after an individual fire-send failure.
+# 0.10.47 uses unique NSD session IDs and retries TCP connection attempts.
 
 on:
   workflow_dispatch:
@@ -51,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: energy-ops-arcore-0.10.46-debug
+          name: energy-ops-arcore-0.10.47-debug
           path: arcore-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
