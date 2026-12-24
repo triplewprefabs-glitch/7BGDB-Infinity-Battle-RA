@@ -62,7 +62,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.48
+ * ENERGY OPS ARCore 0.10.49
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -1200,6 +1200,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val camera = frame.camera
             if (camera.trackingState == TrackingState.TRACKING) lastCameraPose.set(camera.pose)
             else lastCameraPose.set(null)
+            // Preserva a última pose válida do marcador após ele sair do campo de visão.
+            for (image in frame.getUpdatedTrackables(AugmentedImage::class.java)) {
+                if (image.name == "energy_ops_marker" && image.trackingState == TrackingState.TRACKING) {
+                    sharedMarkerPose.set(image.centerPose)
+                }
+            }
             drawProjectiles(camera)
             val cameraFrameTimestamp = frame.timestamp
 
