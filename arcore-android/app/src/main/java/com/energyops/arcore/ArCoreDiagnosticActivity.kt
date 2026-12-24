@@ -1129,34 +1129,38 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         }
     }
 
-    private fun sendMultiplayerFire() {
-        // O botão de tiro roda na thread principal. Toda escrita TCP deve ocorrer
-        // no executor de rede para evitar NetworkOnMainThreadException.
+    private fun sendMultiplayerShot(cameraPose: Pose, markerPose: Pose) {
+        // Converte origem e direção do tiro do mundo local para o referencial comum do marcador.
+        val worldOrigin = cameraPose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
+        val worldDirection = cameraPose.rotateVector(floatArrayOf(0f, 0f, -1f))
+        val markerFromWorld = markerPose.inverse()
+        val markerOrigin = markerFromWorld.transformPoint(worldOrigin)
+        val markerDirection = markerFromWorld.rotateVector(worldDirection)
         val socket = peerSocket ?: return
         if (!wifiConnected || socket.isClosed) return
+        val packet = String.format(
+            Locale.US, "SHOT|%.5f|%.5f|%.5f|%.6f|%.6f|%.6f",
+            markerOrigin[0], markerOrigin[1], markerOrigin[2],
+            markerDirection[0], markerDirection[1], markerDirection[2]
+        )
         try {
             networkExecutor.execute {
                 synchronized(socket) {
                     try {
-                        // Não enviar por uma conexão antiga que já foi substituída.
                         if (peerSocket === socket && wifiConnected && !socket.isClosed) {
                             val output = peerOutput ?: return@execute
-                            output.writeUTF("FIRE")
+                            output.writeUTF(packet)
                             output.flush()
                         }
                     } catch (e: Exception) {
-                        // Uma falha isolada de envio não encerra a sessão TCP.
                         val reason = e.message ?: e.javaClass.simpleName
                         runOnUiThread {
                             if (!isFinishing) Toast.makeText(this, "Falha ao enviar tiro: $reason", Toast.LENGTH_LONG).show()
                         }
-                        updateConnectionUi("Envio de tiro falhou; sessão mantida: $reason")
                     }
                 }
             }
-        } catch (e: java.util.concurrent.RejectedExecutionException) {
-            // O executor só é encerrado quando a Activity está sendo destruída.
-        }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
     private fun stopWifiMultiplayer() {
         wifiStarted = false
