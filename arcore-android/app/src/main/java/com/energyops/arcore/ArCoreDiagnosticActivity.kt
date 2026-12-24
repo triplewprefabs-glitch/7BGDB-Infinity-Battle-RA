@@ -2262,11 +2262,21 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
             projectileShotCount.incrementAndGet()
         }
-        if (remoteFireRequested.compareAndSet(true, false) && pose != null && camera.trackingState == TrackingState.TRACKING) {
-            val origin = pose.transformPoint(floatArrayOf(0f, 0f, -2.4f))
-            val towardPlayer = pose.rotateVector(floatArrayOf(0f, 0f, 1f))
-            projectiles.add(ArProjectile(origin, floatArrayOf(towardPlayer[0] * 6f, towardPlayer[1] * 6f, towardPlayer[2] * 6f), remote = true))
+        // Converte tiros recebidos do referencial compartilhado para o mundo ARCore local.
+        val localMarker = sharedMarkerPose.get()
+        if (localMarker != null && camera.trackingState == TrackingState.TRACKING) {
+            while (true) {
+                val shot = remoteMarkerShots.poll() ?: break
+                val origin = localMarker.transformPoint(shot.origin)
+                val direction = localMarker.rotateVector(shot.direction)
+                projectiles.add(ArProjectile(
+                    origin,
+                    floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f),
+                    remote = true
+                ))
+            }
         }
+        remoteFireRequested.set(false)
 
         if (projectileProgram == 0 || projectileVertices == null) return
         val iterator = projectiles.iterator()
