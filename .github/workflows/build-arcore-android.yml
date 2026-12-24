@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.48 sends multiplayer fire events on a background network executor.
+# 0.10.49 sends multiplayer fire events on a background network executor.
 
 on:
   workflow_dispatch:
