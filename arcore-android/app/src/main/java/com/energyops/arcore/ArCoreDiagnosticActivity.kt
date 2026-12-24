@@ -3,6 +3,8 @@ package com.energyops.arcore
 import android.app.Activity
 import android.Manifest
 import android.media.Image
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
