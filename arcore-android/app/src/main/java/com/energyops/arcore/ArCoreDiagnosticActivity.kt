@@ -550,6 +550,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                 }
                 val config = Config(session)
                 config.updateMode = Config.UpdateMode.BLOCKING
+                // Imagem compartilhada cadastrada com largura física de 6 cm.
+                val markerText = assets.open("energy_ops_marker.png.b64").bufferedReader().use { it.readText() }
+                val markerBytes = Base64.decode(markerText, Base64.DEFAULT)
+                val markerBitmap = BitmapFactory.decodeByteArray(markerBytes, 0, markerBytes.size)
+                    ?: throw IllegalStateException("Não foi possível carregar o marcador.")
+                val imageDatabase = AugmentedImageDatabase(session)
+                imageDatabase.addImage("energy_ops_marker", markerBitmap, 0.06f)
+                markerBitmap.recycle()
+                config.augmentedImageDatabase = imageDatabase
                 // Preserve o foco padrão recomendado pelo ARCore para tracking (geralmente FIXED).
                 config.planeFindingMode = Config.PlaneFindingMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
