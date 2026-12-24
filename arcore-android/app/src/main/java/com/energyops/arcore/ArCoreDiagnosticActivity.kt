@@ -34,6 +34,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.concurrent.Executors
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.AugmentedImage
+import com.google.ar.core.AugmentedImageDatabase
 import com.google.ar.core.Camera
 import com.google.ar.core.ImageMetadata
 import com.google.ar.core.CameraConfig
@@ -64,6 +66,8 @@ import kotlin.math.max
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
+private data class RemoteMarkerShot(val origin: FloatArray, val direction: FloatArray)
+
 private data class CameraMetadataStats(
     var samples: Long = 0L,
     var unavailable: Long = 0L,
@@ -403,6 +407,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private var lastProjectileFrameNanos = 0L
     private val projectileShotCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val remoteFireRequested = AtomicBoolean(false)
+    private val sharedMarkerPose = AtomicReference<Pose?>(null)
+    private val remoteMarkerShots = java.util.concurrent.ConcurrentLinkedQueue<RemoteMarkerShot>()
     @Volatile private var wifiConnected = false
     @Volatile private var wifiStarted = false
     @Volatile private var peerSocket: Socket? = null
