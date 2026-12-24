@@ -1078,15 +1078,28 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             try {
                 val input = DataInputStream(socket.getInputStream())
                 while (!socket.isClosed) {
-                    when (input.readUTF()) {
-                        "FIRE" -> remoteFireRequested.set(true)
-                        "PING" -> synchronized(socket) {
+                    val packet = input.readUTF()
+                    when {
+                        packet == "FIRE" -> remoteFireRequested.set(true)
+                        packet == "PING" -> synchronized(socket) {
                             if (peerSocket === socket && !socket.isClosed) {
                                 peerOutput?.writeUTF("PONG")
                                 peerOutput?.flush()
                             }
                         }
-                        "PONG" -> Unit
+                        packet == "PONG" -> Unit
+                        packet.startsWith("SHOT|") -> {
+                            val values = packet.split('|')
+                            if (values.size == 7) {
+                                val numbers = values.drop(1).mapNotNull { it.toFloatOrNull() }
+                                if (numbers.size == 6 && numbers.all { it.isFinite() }) {
+                                    remoteMarkerShots.offer(RemoteMarkerShot(
+                                        floatArrayOf(numbers[0], numbers[1], numbers[2]),
+                                        floatArrayOf(numbers[3], numbers[4], numbers[5])
+                                    ))
+                                }
+                            }
+                        }
                     }
                 }
             } catch (_: java.io.EOFException) {
