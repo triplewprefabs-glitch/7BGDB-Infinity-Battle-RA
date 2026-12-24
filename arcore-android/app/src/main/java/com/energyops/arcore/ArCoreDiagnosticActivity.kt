@@ -466,11 +466,15 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             minWidth = dp(52)
             minHeight = dp(48)
             setOnClickListener {
-                if (lastCameraPose.get() == null) {
+                val cameraPose = lastCameraPose.get()
+                val markerPose = sharedMarkerPose.get()
+                if (cameraPose == null) {
                     Toast.makeText(this@ArCoreDiagnosticActivity, "Aguardando rastreamento ARCore.", Toast.LENGTH_SHORT).show()
+                } else if (markerPose == null) {
+                    Toast.makeText(this@ArCoreDiagnosticActivity, "Aponte para o marcador para calibrar.", Toast.LENGTH_LONG).show()
                 } else {
                     fireRequested.set(true)
-                    sendMultiplayerFire()
+                    sendMultiplayerShot(cameraPose, markerPose)
                 }
             }
         }
