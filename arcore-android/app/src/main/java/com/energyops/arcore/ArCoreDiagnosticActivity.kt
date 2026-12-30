@@ -62,7 +62,7 @@ import kotlin.math.min
 import kotlin.math.max
 
 /**
- * ENERGY OPS ARCore 0.10.49
+ * ENERGY OPS ARCore 0.10.51
  * Native camera background + local ARCore pose diagnostics.
  * Camera frames are processed locally by ARCore and are never transmitted.
  */
@@ -133,7 +133,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     @Volatile private var arSession: Session? = null
     @Volatile private var installRequested = false
 
-    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.48\nPreparando rastreamento nativo…")
+    private val status = AtomicReference("ENERGY OPS · ARCORE 0.10.51\nPreparando rastreamento nativo…")
     private var cameraTextureId = 0
     private var cameraProgram = 0
     @Volatile private var surfaceWidth = 0
@@ -1137,7 +1137,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
     private fun sendMultiplayerShot(cameraPose: Pose, markerPose: Pose) {
         // Converte origem e direção do tiro do mundo local para o referencial comum do marcador.
-        val worldOrigin = cameraPose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
+        val worldOrigin = cameraPose.transformPoint(floatArrayOf(0f, 0f, -0.08f))
         val worldDirection = cameraPose.rotateVector(floatArrayOf(0f, 0f, -1f))
         val markerFromWorld = markerPose.inverse()
         val markerOrigin = markerFromWorld.transformPoint(worldOrigin)
@@ -2263,7 +2263,7 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
 
         val pose = lastCameraPose.get()
         if (fireRequested.compareAndSet(true, false) && pose != null && camera.trackingState == TrackingState.TRACKING) {
-            val origin = pose.transformPoint(floatArrayOf(0f, 0f, -0.35f))
+            val origin = pose.transformPoint(floatArrayOf(0f, 0f, -0.08f))
             val direction = pose.rotateVector(floatArrayOf(0f, 0f, -1f))
             projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
             projectileShotCount.incrementAndGet()
