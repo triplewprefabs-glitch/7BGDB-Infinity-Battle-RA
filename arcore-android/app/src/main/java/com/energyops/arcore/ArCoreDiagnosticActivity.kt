@@ -1093,10 +1093,16 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             if (values.size == 7) {
                                 val numbers = values.drop(1).mapNotNull { it.toFloatOrNull() }
                                 if (numbers.size == 6 && numbers.all { it.isFinite() }) {
-                                    remoteMarkerShots.offer(RemoteMarkerShot(
-                                        floatArrayOf(numbers[0], numbers[1], numbers[2]),
-                                        floatArrayOf(numbers[3], numbers[4], numbers[5])
-                                    ))
+                                    // Snapshot da transformação local no instante em que o pacote chega.
+                                    // A animação não deve reaplicar uma pose de marcador que muda a cada frame.
+                                    val receiverMarkerPose = sharedMarkerPose.get()
+                                    if (receiverMarkerPose != null) {
+                                        val markerOrigin = floatArrayOf(numbers[0], numbers[1], numbers[2])
+                                        val markerDirection = floatArrayOf(numbers[3], numbers[4], numbers[5])
+                                        val localOrigin = receiverMarkerPose.transformPoint(markerOrigin)
+                                        val localDirection = receiverMarkerPose.rotateVector(markerDirection)
+                                        remoteMarkerShots.offer(RemoteMarkerShot(localOrigin, localDirection))
+                                    }
                                 }
                             }
                         }
@@ -2262,16 +2268,18 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             projectiles.add(ArProjectile(origin, floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f)))
             projectileShotCount.incrementAndGet()
         }
-        // Converte tiros recebidos do referencial compartilhado para o mundo ARCore local.
-        val localMarker = sharedMarkerPose.get()
-        if (localMarker != null && camera.trackingState == TrackingState.TRACKING) {
+        // Os disparos remotos já chegam convertidos para o mundo ARCore local.
+        // Não reaplicar a pose atual do marcador: isso deslocaria a origem/rumo em voo.
+        if (camera.trackingState == TrackingState.TRACKING) {
             while (true) {
                 val shot = remoteMarkerShots.poll() ?: break
-                val origin = localMarker.transformPoint(shot.origin)
-                val direction = localMarker.rotateVector(shot.direction)
                 projectiles.add(ArProjectile(
-                    origin,
-                    floatArrayOf(direction[0] * 6f, direction[1] * 6f, direction[2] * 6f),
+                    shot.origin,
+                    floatArrayOf(
+                        shot.direction[0] * 6f,
+                        shot.direction[1] * 6f,
+                        shot.direction[2] * 6f
+                    ),
                     remote = true
                 ))
             }
