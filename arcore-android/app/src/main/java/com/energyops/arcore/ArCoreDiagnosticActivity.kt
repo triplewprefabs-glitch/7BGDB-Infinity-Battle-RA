@@ -425,6 +425,8 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
     private lateinit var connectionPanel: LinearLayout
     private lateinit var connectionStatus: TextView
     private lateinit var connectionButton: Button
+    private lateinit var markerIndicator: TextView
+    @Volatile private var markerCurrentlyTracked = false
 
     private val quadVertices = floatBuffer(floatArrayOf(
         -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
@@ -449,11 +451,27 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         statusView = TextView(this).apply {
             visibility = android.view.View.GONE
         }
+        markerIndicator = TextView(this).apply {
+            text = "MARCADOR NÃO DETECTADO"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xCC8B1E1E.toInt())
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            elevation = dp(6).toFloat()
+        }
         val root = FrameLayout(this)
         root.addView(glView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        root.addView(markerIndicator, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            topMargin = dp(22)
+        })
 
         // Tela inicial para parear os aparelhos na rede Wi-Fi local.
         val fireButton = Button(this).apply {
@@ -1227,10 +1245,24 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
             val camera = frame.camera
             if (camera.trackingState == TrackingState.TRACKING) lastCameraPose.set(camera.pose)
             else lastCameraPose.set(null)
-            // Preserva a última pose válida do marcador após ele sair do campo de visão.
+            // Atualiza a pose e informa se o marcador está sendo rastreado neste momento.
             for (image in frame.getUpdatedTrackables(AugmentedImage::class.java)) {
                 if (image.name == "energy_ops_marker" && image.trackingState == TrackingState.TRACKING) {
                     sharedMarkerPose.set(image.centerPose)
+                }
+            }
+            val markerTrackedNow = session.getAllTrackables(AugmentedImage::class.java).any {
+                it.name == "energy_ops_marker" && it.trackingState == TrackingState.TRACKING
+            }
+            if (markerTrackedNow != markerCurrentlyTracked) {
+                markerCurrentlyTracked = markerTrackedNow
+                runOnUiThread {
+                    if (!isFinishing) {
+                        markerIndicator.text = if (markerTrackedNow) "✓ MARCADOR RECONHECIDO" else "MARCADOR NÃO DETECTADO"
+                        markerIndicator.setBackgroundColor(
+                            if (markerTrackedNow) 0xCC176B38.toInt() else 0xCC8B1E1E.toInt()
+                        )
+                    }
                 }
             }
             drawProjectiles(camera)
