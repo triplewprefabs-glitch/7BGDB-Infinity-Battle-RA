@@ -1,6 +1,6 @@
 name: Build ENERGY OPS ARCore Android
 
-# 0.10.50 freezes remote shot coordinates in the receiver's local ARCore world at packet arrival.
+# 0.10.51 freezes remote shot coordinates in the receiver's local ARCore world at packet arrival.
 
 on:
   workflow_dispatch:
