@@ -2305,15 +2305,43 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         if (camera.trackingState == TrackingState.TRACKING) {
             while (true) {
                 val shot = remoteMarkerShots.poll() ?: break
-                projectiles.add(ArProjectile(
-                    shot.origin,
-                    floatArrayOf(
-                        shot.direction[0] * 6f,
-                        shot.direction[1] * 6f,
-                        shot.direction[2] * 6f
-                    ),
-                    remote = true
-                ))
+                // Só exibe o disparo remoto quando sua direção aponta para a região
+                // ocupada pelo jogador local. Evita mostrar tiros disparados para longe.
+                val receiverPosition = camera.pose.translation
+                val toReceiver = floatArrayOf(
+                    receiverPosition[0] - shot.origin[0],
+                    receiverPosition[1] - shot.origin[1],
+                    receiverPosition[2] - shot.origin[2]
+                )
+                val toReceiverLength = kotlin.math.sqrt(
+                    toReceiver[0] * toReceiver[0] +
+                    toReceiver[1] * toReceiver[1] +
+                    toReceiver[2] * toReceiver[2]
+                )
+                val directionLength = kotlin.math.sqrt(
+                    shot.direction[0] * shot.direction[0] +
+                    shot.direction[1] * shot.direction[1] +
+                    shot.direction[2] * shot.direction[2]
+                )
+                if (toReceiverLength > 0.05f && directionLength > 0.001f) {
+                    val alignment = (
+                        shot.direction[0] * toReceiver[0] +
+                        shot.direction[1] * toReceiver[1] +
+                        shot.direction[2] * toReceiver[2]
+                    ) / (directionLength * toReceiverLength)
+                    // Aproximadamente 60 graus de tolerância em torno do alvo.
+                    if (alignment >= 0.5f) {
+                        projectiles.add(ArProjectile(
+                            shot.origin,
+                            floatArrayOf(
+                                shot.direction[0] * 6f,
+                                shot.direction[1] * 6f,
+                                shot.direction[2] * 6f
+                            ),
+                            remote = true
+                        ))
+                    }
+                }
             }
         }
         remoteFireRequested.set(false)
