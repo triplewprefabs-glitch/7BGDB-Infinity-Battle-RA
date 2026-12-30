@@ -1111,16 +1111,12 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
                             if (values.size == 7) {
                                 val numbers = values.drop(1).mapNotNull { it.toFloatOrNull() }
                                 if (numbers.size == 6 && numbers.all { it.isFinite() }) {
-                                    // Snapshot da transformação local no instante em que o pacote chega.
-                                    // A animação não deve reaplicar uma pose de marcador que muda a cada frame.
-                                    val receiverMarkerPose = sharedMarkerPose.get()
-                                    if (receiverMarkerPose != null) {
-                                        val markerOrigin = floatArrayOf(numbers[0], numbers[1], numbers[2])
-                                        val markerDirection = floatArrayOf(numbers[3], numbers[4], numbers[5])
-                                        val localOrigin = receiverMarkerPose.transformPoint(markerOrigin)
-                                        val localDirection = receiverMarkerPose.rotateVector(markerDirection)
-                                        remoteMarkerShots.offer(RemoteMarkerShot(localOrigin, localDirection))
-                                    }
+                                    // Preserve o disparo no referencial comum do marcador.
+                                    // A conversão para o mundo ARCore receptor ocorre na thread GL,
+                                    // usando a pose mais recente disponível no momento da renderização.
+                                    val markerOrigin = floatArrayOf(numbers[0], numbers[1], numbers[2])
+                                    val markerDirection = floatArrayOf(numbers[3], numbers[4], numbers[5])
+                                    remoteMarkerShots.offer(RemoteMarkerShot(markerOrigin, markerDirection))
                                 }
                             }
                         }
@@ -2305,21 +2301,24 @@ class ArCoreDiagnosticActivity : Activity(), GLSurfaceView.Renderer, SensorEvent
         if (camera.trackingState == TrackingState.TRACKING) {
             while (true) {
                 val shot = remoteMarkerShots.poll() ?: break
-                // Todo disparo remoto válido é exibido, independentemente da direção.
-                // A origem e o vetor já foram convertidos do referencial do marcador
-                // para o mundo ARCore local no recebimento do pacote.
+                // Converte origem e direção no referencial ARCore local receptor
+                // com a pose mais recente do marcador, no mesmo frame de renderização.
+                val receiverMarkerPose = sharedMarkerPose.get() ?: continue
+                val localOrigin = receiverMarkerPose.transformPoint(shot.origin)
+                val rotatedDirection = receiverMarkerPose.rotateVector(shot.direction)
                 val directionLength = kotlin.math.sqrt(
-                    shot.direction[0] * shot.direction[0] +
-                    shot.direction[1] * shot.direction[1] +
-                    shot.direction[2] * shot.direction[2]
+                    rotatedDirection[0] * rotatedDirection[0] +
+                    rotatedDirection[1] * rotatedDirection[1] +
+                    rotatedDirection[2] * rotatedDirection[2]
                 )
                 if (directionLength > 0.001f) {
+                    val inverseLength = 1f / directionLength
                     projectiles.add(ArProjectile(
-                        shot.origin,
+                        localOrigin,
                         floatArrayOf(
-                            shot.direction[0] * 6f,
-                            shot.direction[1] * 6f,
-                            shot.direction[2] * 6f
+                            rotatedDirection[0] * inverseLength * 6f,
+                            rotatedDirection[1] * inverseLength * 6f,
+                            rotatedDirection[2] * inverseLength * 6f
                         ),
                         remote = true
                     ))
